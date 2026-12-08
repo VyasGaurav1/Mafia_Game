@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import {
-  ActionType, DEFAULT_TIMER_SETTINGS, GamePhase, INightResult, ITimerSettings,
+  ActionType, DEFAULT_TIMER_SETTINGS, GamePhase, INightResult, ITimerSettings, IVoteResult,
   PlayerStatus, Role, ROLE_CONFIGS, Team, WinCondition
 } from '../types';
 import type { IRoom } from './RoomManager';
@@ -27,7 +27,8 @@ function newState(room: IRoom, roles: Map<string, Role>) {
     candidates: [] as string[], revoting: false,
     winner: undefined as WinCondition | undefined, winningTeam: undefined as Team | undefined,
     winningPlayers: [] as string[], eliminatedToday: undefined as string | undefined,
-    lastNightResult: undefined as INightResult | undefined
+    lastNightResult: undefined as INightResult | undefined,
+    lastVoteResult: undefined as IVoteResult | undefined
   };
 }
 type GameState = ReturnType<typeof newState>;
@@ -119,6 +120,7 @@ export class GameStateMachine extends EventEmitter {
     this.nightNumber++;
     state.eliminatedToday = undefined;
     state.lastNightResult = undefined;
+    state.lastVoteResult = undefined;
     state.votes.clear();
     state.revoting = false;
     this.actions.clear();
@@ -310,15 +312,32 @@ export class GameStateMachine extends EventEmitter {
     const counts = this.voteCounts();
     const max = Math.max(0, ...Object.values(counts));
     const tied = Object.keys(counts).filter(id => counts[id] === max);
-    if (tied.length > 1 && this.room!.settings.tieBreaker === 'revote' && !state.revoting) {
+    const tieBreaker = this.room!.settings.tieBreaker;
+    if (tied.length > 1 && tieBreaker === 'revote' && !state.revoting) {
       state.revoting = true;
       this.emit('vote:tie');
       this.startVote(tied);
       return;
     }
-    const choice = tied.length === 1 ? tied[0]
-      : this.room!.settings.tieBreaker === 'random' && tied.length ? tied[Math.floor(Math.random() * tied.length)] : undefined;
+    let choice = tied.length === 1 ? tied[0] : undefined;
+    let outcome: IVoteResult['outcome'] = 'no_votes';
+    if (choice) {
+      outcome = choice === 'SKIP' ? 'skip' : 'eliminated';
+    } else if (tied.length > 1) {
+      outcome = 'tie';
+      if (tieBreaker === 'random') {
+        const suspects = tied.filter(id => id !== 'SKIP');
+        choice = suspects[Math.floor(Math.random() * suspects.length)];
+        outcome = 'random_tiebreak';
+      }
+    }
     state.eliminatedToday = choice === 'SKIP' ? undefined : choice;
+    state.lastVoteResult = {
+      eliminatedId: state.eliminatedToday,
+      eliminatedRole: state.eliminatedToday ? this.publicRole(state.eliminatedToday) : undefined,
+      voteCounts: counts,
+      outcome
+    };
     if (state.eliminatedToday) {
       this.eliminate(state.eliminatedToday, 'vote');
       if (state.roleAssignments.get(state.eliminatedToday) === Role.JESTER) {
@@ -329,12 +348,11 @@ export class GameStateMachine extends EventEmitter {
     }
     const winner = this.checkWinConditions();
     this.enterPhase(GamePhase.RESOLUTION, this.timers.resolution, () => winner ? this.endGame() : this.startNight());
-    this.emit('vote:result', this.voteResult());
+    this.emit('vote:result', state.lastVoteResult);
   }
 
   voteResult() {
-    const id = this.state?.eliminatedToday;
-    return { eliminatedId: id, eliminatedRole: id ? this.publicRole(id) : undefined, voteCounts: this.voteCounts() };
+    return this.state?.lastVoteResult;
   }
 
   private publicRole(id: string) {

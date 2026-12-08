@@ -240,6 +240,13 @@ export interface INightActions {
   savedPlayerId?: string;
 }
 
+export interface IVoteResult {
+  eliminatedId?: string;
+  eliminatedRole?: Role;
+  voteCounts: Record<string, number>;
+  outcome: 'eliminated' | 'random_tiebreak' | 'skip' | 'tie' | 'no_votes';
+}
+
 export interface INightResult {
   killedPlayerId?: string;
   killedPlayerRole?: Role;
@@ -348,7 +355,7 @@ export interface ServerToClientEvents {
   
   'vote:started': (data: { timer: number; candidates: string[] }) => void;
   'vote:update': (data: { votes: Record<string, number>; hasVoted: string[] }) => void;
-  'vote:result': (data: { eliminatedId?: string; eliminatedRole?: Role; voteCounts: Record<string, number> }) => void;
+  'vote:result': (data: IVoteResult) => void;
   
   'player:eliminated': (data: { playerId: string; role?: Role; reason: 'vote' | 'kill' | 'leave' }) => void;
   'player:disconnected': (playerId: string) => void;
@@ -645,5 +652,5 @@ export const DEFAULT_ROOM_SETTINGS: IRoomSettings = {
   timers: DEFAULT_TIMER_SETTINGS,
   allowSpectators: true,
   revealRolesOnDeath: true,
-  tieBreaker: 'no_elimination'
+  tieBreaker: 'random'
 };

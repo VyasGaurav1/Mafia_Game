@@ -121,11 +121,22 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
     await expect(observer.locator('[data-phase="VOTING"]')).toBeVisible();
     await expect(observer.getByRole('button',{name:'Cast vote',exact:true})).toHaveCount(0);
     await Promise.all(table.map(async (seat, index) => {
-      if (index === mafia) {
+      if (index === mafia || index === detective) {
         await seat.getByRole('radio',{name:/Skip elimination/}).check();
         await seat.getByRole('button',{name:'Cast vote',exact:true}).click();
-      } else await choose(index, mafia, 'Cast vote', 'Town ballot');
+      } else {
+        const target = index === doctor ? detective : mafia;
+        await choose(index, target, 'Cast vote', 'Town ballot');
+      }
     }));
+    for (const seat of [table[doctor], table[mafia], observer]) {
+      const verdict = seat.getByRole('dialog', {name:'Ballot result'});
+      await expect(verdict.getByRole('heading',{name:`${names[mafia]} was eliminated.`})).toBeVisible();
+      await expect(verdict.getByText('The vote was tied.', {exact:false})).toBeVisible();
+      const totals = verdict.getByRole('list', {name:'Final vote totals'});
+      await expect(totals.getByRole('listitem').filter({hasText: names[mafia]})).toContainText('2');
+      await expect(totals.getByRole('listitem').filter({hasText: 'Skip elimination'})).toContainText('2');
+    }
     await expect(page.getByRole('heading',{name:'The town wins'})).toBeVisible({timeout:20000});
     await page.getByRole('button',{name:'Return table to lobby'}).click();
     for (const seat of [...table, observer]) await expect(seat).toHaveURL(/\/lobby\//);

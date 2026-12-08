@@ -28,6 +28,7 @@ export default function VotingPanel({ players, candidates, votes, hasVoted, curr
       <p className="match-kicker"><FiCheckCircle aria-hidden="true" /> Town ballot</p>
       <h2>{submitted ? 'Your vote is in' : 'Voting in progress'}</h2>
       <p className="match-muted">{hasVoted.length} of {players.length} players have voted.</p>
+      {submitted && <p className="match-muted">The verdict appears after everyone votes or the timer runs out.</p>}
       <ul className="match-tally">{Object.entries(votes).filter(([, count]) => count > 0).map(([id, count]) =>
         <li key={id}><span>{id === 'SKIP' ? 'Skip elimination' : players.find(p => p.oderId === id)?.username}</span><strong>{count}</strong></li>)}</ul>
     </section>

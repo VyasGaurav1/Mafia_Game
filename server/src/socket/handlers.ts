@@ -64,7 +64,8 @@ function restoreSeat(socket: SeatSocket, room: IRoom) {
       socket.emit('vote:started', { timer: state.currentTimer, candidates: state.candidates });
       socket.emit('vote:update', { votes: game.voteCounts(), hasVoted: [...state.votes.keys()] });
     }
-    if (state.phase === GamePhase.RESOLUTION) socket.emit('vote:result', game.voteResult());
+    const verdict = game.voteResult();
+    if (state.phase === GamePhase.RESOLUTION && verdict) socket.emit('vote:result', verdict);
     if (state.phase === GamePhase.DAY_DISCUSSION && state.lastNightResult) socket.emit('night:result', state.lastNightResult);
     if (state.phase === GamePhase.GAME_OVER) socket.emit('game:end', ending(game, room));
   }
@@ -109,7 +110,9 @@ function setupGameEvents(io: GameServer, room: IRoom, game: GameStateMachine) {
   game.on('vote:tie', () => announce('The vote was tied. Vote again between the tied choices.'));
   game.on('vote:result', data => {
     channel.emit('vote:result', data);
-    if (!data.eliminatedId) announce('The vote ended without an elimination.');
+    if (data.outcome === 'skip') announce('The town voted to spare everyone.');
+    if (data.outcome === 'tie') announce('The ballot was tied. The town spared everyone.');
+    if (data.outcome === 'no_votes') announce('The ballot closed without any votes.');
   });
   game.on('game:end', () => {
     channel.emit('room:updated', roomManager.toPublicRoom(room));

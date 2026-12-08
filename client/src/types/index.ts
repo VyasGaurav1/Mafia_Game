@@ -175,6 +175,13 @@ export interface IGameState {
   votes?: Record<string, number>;
 }
 
+export interface IVoteResult {
+  eliminatedId?: string;
+  eliminatedRole?: Role;
+  voteCounts: Record<string, number>;
+  outcome: 'eliminated' | 'random_tiebreak' | 'skip' | 'tie' | 'no_votes';
+}
+
 export interface INightResult {
   killedPlayerId?: string;
   killedPlayerRole?: Role;
@@ -468,5 +475,5 @@ export const DEFAULT_ROOM_SETTINGS: IRoomSettings = {
   timers: DEFAULT_TIMER_SETTINGS,
   allowSpectators: true,
   revealRolesOnDeath: true,
-  tieBreaker: 'no_elimination'
+  tieBreaker: 'random'
 };

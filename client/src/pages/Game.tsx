@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { FiCheckCircle, FiFileText, FiLock, FiWifiOff, FiX } from 'react-icons/fi';
 import { useGameStore } from '@/store/gameStore';
 import { socketService } from '@/services/socketService';
-import { GamePhase, IPlayer, PlayerStatus, Role, Team } from '@/types';
+import { GamePhase, IPlayer, IVoteResult, PlayerStatus, Role, ROLE_DISPLAY, Team } from '@/types';
 import GameHeader from '@/components/game/GameHeader';
 import PhaseBanner, { PhaseAtmosphere, sceneStyle } from '@/components/game/PhaseBanner';
 import PlayerGrid from '@/components/game/PlayerGrid';
@@ -16,13 +16,20 @@ import ActionPrompt from '@/components/game/ActionPrompt';
 import NightResultBanner from '@/components/game/NightResultBanner';
 import '@/components/game/match.css';
 
+const verdictExplanation: Partial<Record<IVoteResult['outcome'], string>> = {
+  random_tiebreak: 'The vote was tied. The tiebreak rule decided the verdict.',
+  skip: 'Skip elimination received the most votes.',
+  tie: 'The room’s tie rule spared everyone.',
+  no_votes: 'The ballot closed without any votes.'
+};
+
 function EarlyVote({ players, onRequest }: { players: IPlayer[]; onRequest: (id: string) => void }) {
   const [target, setTarget] = useState('');
   return (
     <details className="match-early-vote">
       <summary>Call an early vote</summary>
       <form onSubmit={e => { e.preventDefault(); if (players.some(p => p.oderId === target)) onRequest(target); }}>
-        <label htmlFor="nominee">Nominate a player to end discussion and open the town ballot.</label>
+        <label htmlFor="nominee">Nominate a player to open the ballot. You’ll cast your vote when it opens.</label>
         <div><select id="nominee" value={target} onChange={e => setTarget(e.target.value)}>
           <option value="">Choose a player</option>
           {players.map(p => <option key={p.oderId} value={p.oderId}>{p.username}</option>)}
@@ -109,6 +116,21 @@ export default function Game() {
             {returning ? 'Returning…' : 'Back to practice lobby'}
           </button>
         </section>}
+        {currentPhase === GamePhase.RESOLUTION && voteResult &&
+          (alive || room.settings.allowSpectators !== false || voteResult.eliminatedId === user.oderId) &&
+          <AttentionDialog label="Ballot result" reopenLabel="See the verdict" timer={timer}>
+            <section className="match-panel match-report match-verdict">
+              <span className="match-verdict-mark" aria-hidden="true"><FiFileText /></span>
+              <p className="match-kicker">Ballot result</p>
+              <h2>{voteResult.eliminatedId ? `${nameOf(voteResult.eliminatedId)} was eliminated.` : 'No one was eliminated.'}</h2>
+              {verdictExplanation[voteResult.outcome] && <p className="match-muted">{verdictExplanation[voteResult.outcome]}</p>}
+              {voteResult.eliminatedRole && <p>Their role was <strong>{ROLE_DISPLAY[voteResult.eliminatedRole].name}</strong>.</p>}
+              {Object.keys(voteResult.voteCounts).length > 0 && <ul className="match-tally" aria-label="Final vote totals">
+                {Object.entries(voteResult.voteCounts).sort(([, a], [, b]) => b - a).map(([id, count]) =>
+                  <li key={id}><span>{id === 'SKIP' ? 'Skip elimination' : nameOf(id)}</span><strong>{count}</strong></li>)}
+              </ul>}
+            </section>
+          </AttentionDialog>}
         {gameEnded && winner ? (
           <GameEndScreen winner={winner} players={room.players} won={winningPlayers.some(p => p.oderId === user.oderId)}
             observing={!myRole} host={room.hostId === user.oderId} connected={connected && !returning} onRematch={returnToLobby} />
@@ -146,14 +168,6 @@ export default function Game() {
                 </AttentionDialog>}
                 {voting && <VotingPanel players={alivePlayers} candidates={voteCandidates} votes={votes} hasVoted={hasVoted}
                   currentUserId={user.oderId} canVote={alive && connected} timer={timer} onVote={id => socketService.castVote(room.code, id)} />}
-                {currentPhase === GamePhase.RESOLUTION && voteResult &&
-                  <AttentionDialog label="Ballot result" reopenLabel="See the verdict" timer={timer}>
-                    <section className="match-panel match-report match-verdict">
-                      <span className="match-verdict-mark" aria-hidden="true"><FiFileText /></span>
-                      <p className="match-kicker">Ballot result</p>
-                      <h2>{voteResult.eliminatedId ? `${nameOf(voteResult.eliminatedId)} was eliminated.` : 'No one was eliminated.'}</h2>
-                    </section>
-                  </AttentionDialog>}
                 {discussion ? chat : roster}
                 {discussion && alive && connected && <EarlyVote players={alivePlayers.filter(p => p.oderId !== user.oderId)}
                   onRequest={id => socketService.requestRemovalVote(room.code, id)} />}

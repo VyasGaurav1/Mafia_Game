@@ -152,7 +152,7 @@ class SocketService {
       store.setTimer(timer);
     });
     socket.on('vote:update', ({ votes, hasVoted }) => store.setVotes(votes, hasVoted));
-    socket.on('vote:result', ({ eliminatedId, eliminatedRole, voteCounts }) => store.setVoteResult(eliminatedId, eliminatedRole, voteCounts));
+    socket.on('vote:result', store.setVoteResult);
     socket.on('player:eliminated', ({ playerId, role, reason }) => store.eliminatePlayer(playerId, role, reason));
     socket.on('player:disconnected', (id: string) => store.setPlayerDisconnected(id));
     socket.on('player:reconnected', (id: string) => store.setPlayerReconnected(id));

@@ -470,14 +470,14 @@ export default function SettingsPanel({
                 <label className="text-white text-sm font-medium block mb-1">Tie Breaker</label>
                 <p className="text-xs text-gray-500 mb-2">What happens when votes are tied</p>
                 <select
-                  value={localSettings.tieBreaker || 'no_elimination'}
+                  value={localSettings.tieBreaker ?? DEFAULT_ROOM_SETTINGS.tieBreaker}
                   onChange={(e) => handleChange('tieBreaker', e.target.value as IRoomSettings['tieBreaker'])}
                   disabled={!isHost}
                   className="w-full bg-dark-600 border border-dark-500 rounded-lg px-3 py-2 text-white text-sm disabled:opacity-50"
                 >
                   <option value="no_elimination">No Elimination</option>
                   <option value="revote">Revote</option>
-                  <option value="random">Random</option>
+                  <option value="random">Eliminate a tied player at random</option>
                 </select>
               </div>
             </div>

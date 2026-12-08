@@ -29,6 +29,7 @@ describe('match lifecycle', () => {
     await engine.processVote('2', '0');
     expect(engine.getState()!.phase).toBe(GamePhase.RESOLUTION);
     expect(engine.getState()!.alivePlayers).toHaveLength(3);
+    expect(engine.voteResult()).toMatchObject({ outcome: 'skip', voteCounts: { SKIP: 2, '0': 1 } });
   });
 
   test('announces phase before asking a player, resolves a save, then awards the town win', async () => {
@@ -54,6 +55,54 @@ describe('match lifecycle', () => {
     expect(state.winner).toBe(WinCondition.TOWN_WINS);
     expect(state.winningTeam).toBe(Team.TOWN);
     expect(state.phase).toBe(GamePhase.GAME_OVER);
+  });
+
+  test.each(['1', 'SKIP'])('a default ballot tied with %s eliminates a player and records the verdict', async (otherChoice) => {
+    const room = table(3);
+    const state = await engine.initializeGame(room);
+    const onVerdict = jest.fn();
+    engine.on('vote:result', onVerdict);
+    engine.startGame();
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.roleReveal * 1000);
+    engine.forceTransitionToVoting();
+    expect(engine.processVote('0', '0')).toBe(true);
+    expect(engine.processVote('1', otherChoice)).toBe(true);
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.voting * 1000);
+
+    const eliminated = state.eliminatedToday;
+    expect(otherChoice === 'SKIP' ? ['0'] : ['0', '1']).toContain(eliminated);
+    expect(state.phase).toBe(GamePhase.RESOLUTION);
+    expect(state.alivePlayers).toHaveLength(2);
+    expect(room.players.find(player => player.oderId === eliminated)?.status).toBe(PlayerStatus.DEAD);
+    expect(onVerdict).toHaveBeenCalledTimes(1);
+    expect(onVerdict).toHaveBeenCalledWith(expect.objectContaining({
+      eliminatedId: eliminated, outcome: 'random_tiebreak', voteCounts: { '0': 1, [otherChoice]: 1 }
+    }));
+    expect(engine.voteResult()).toEqual(onVerdict.mock.calls[0][0]);
+  });
+
+  test('an empty ballot leaves everyone in the game', async () => {
+    const state = await engine.initializeGame(table(3));
+    engine.startGame();
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.roleReveal * 1000);
+    engine.forceTransitionToVoting();
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.voting * 1000);
+    expect(state.phase).toBe(GamePhase.RESOLUTION);
+    expect(state.alivePlayers).toHaveLength(3);
+    expect(engine.voteResult()).toMatchObject({ outcome: 'no_votes', voteCounts: {} });
+  });
+
+  test('a room with no-elimination tiebreaking keeps everyone after a tie', async () => {
+    const state = await engine.initializeGame(table(3, { tieBreaker: 'no_elimination' }));
+    engine.startGame();
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.roleReveal * 1000);
+    engine.forceTransitionToVoting();
+    engine.processVote('0', '1');
+    engine.processVote('1', 'SKIP');
+    await jest.advanceTimersByTimeAsync(DEFAULT_ROOM_SETTINGS.timers.voting * 1000);
+    expect(state.phase).toBe(GamePhase.RESOLUTION);
+    expect(state.alivePlayers).toHaveLength(3);
+    expect(engine.voteResult()).toMatchObject({ outcome: 'tie' });
   });
 
   test('a revote is limited to the tied ballot and a second tie ends without a death', async () => {

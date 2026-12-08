@@ -11,6 +11,7 @@ import {
   IGameState,
   IChatMessage,
   INightResult,
+  IVoteResult,
   GamePhase,
   Role,
   Team,
@@ -82,11 +83,11 @@ interface GameStore {
   hasVoted: string[];
   myVote: string | null;
   isRemovalVote: boolean;
-  voteResult: { eliminatedId?: string; eliminatedRole?: Role; voteCounts: Record<string, number> } | null;
+  voteResult: IVoteResult | null;
   setVotes: (votes: Record<string, number>, hasVoted: string[]) => void;
   setMyVote: (targetId: string | null) => void;
   setIsRemovalVote: (isRemoval: boolean) => void;
-  setVoteResult: (eliminatedId?: string, eliminatedRole?: Role, voteCounts?: Record<string, number>) => void;
+  setVoteResult: (result: IVoteResult) => void;
   clearVotes: () => void;
   
   // Mafia votes
@@ -227,9 +228,7 @@ export const useGameStore = create<GameStore>()(
       setVotes: (votes, hasVoted) => set({ votes, hasVoted }),
       setMyVote: (targetId) => set({ myVote: targetId }),
       setIsRemovalVote: (isRemoval) => set({ isRemovalVote: isRemoval }),
-      setVoteResult: (eliminatedId, eliminatedRole, voteCounts = {}) => set({
-        voteResult: { eliminatedId, eliminatedRole, voteCounts }
-      }),
+      setVoteResult: (voteResult) => set({ voteResult }),
       clearVotes: () => set({ votes: {}, hasVoted: [], myVote: null }),
       
       // Mafia votes
