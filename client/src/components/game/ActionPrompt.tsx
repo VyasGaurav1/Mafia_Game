@@ -44,7 +44,7 @@ export default function ActionPrompt({ phase, targets, currentUserId, onConfirm,
         ))}
       </fieldset>
       {choices.length === 0 ? <p className="match-muted">There are no eligible players this turn.</p> :
-        <button className="match-primary" disabled={!chosen} onClick={() => chosen && onConfirm(chosen.id)}>{verb} <FiArrowRight aria-hidden="true" /></button>}
+        <button className="match-primary match-action-confirm" disabled={!chosen} onClick={() => chosen && onConfirm(chosen.id)}>{verb} <FiArrowRight aria-hidden="true" /></button>}
     </section>
   );
 }

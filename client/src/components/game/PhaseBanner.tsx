@@ -69,7 +69,7 @@ export function PhaseAtmosphere({ phase, day }: { phase: GamePhase; day: number 
 
 export function PhaseClock({ timer }: { timer: number }) {
   const seconds = Math.max(0, Math.ceil(timer));
-  return <div className="match-clock" role="timer" aria-label={`${seconds} seconds remaining`}>
+  return <div className="match-clock" data-urgent={seconds > 0 && seconds <= 8} role="timer" aria-label={`${seconds} seconds remaining`}>
     <FiClock aria-hidden="true" /><span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>
   </div>;
 }

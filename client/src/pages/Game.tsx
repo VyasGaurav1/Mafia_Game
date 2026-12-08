@@ -126,7 +126,7 @@ export default function Game() {
                   <ActionPrompt phase={currentPhase} targets={alivePlayers.filter(p => validTargets.includes(p.oderId))}
                     currentUserId={user.oderId} onConfirm={id => socketService.performNightAction(room.code, id)} />
                 </AttentionDialog>}
-                {hasActed && !voting && <p className="match-note" role="status"><FiCheckCircle /> Your action is in.</p>}
+                {hasActed && !voting && <p className="match-note match-confirmation" role="status"><FiCheckCircle aria-hidden="true" /> Your action is in.</p>}
                 {currentPhase === GamePhase.MAFIA_ACTION && alive && myTeam === Team.MAFIA && Object.keys(mafiaVotes).length > 0 &&
                   <section className="match-panel"><p className="match-kicker"><FiLock /> Mafia choices</p>
                     <ul>{Object.entries(mafiaVotes).map(([id, target]) => <li key={id}>{nameOf(id)} chose {nameOf(target)}.</li>)}</ul>
@@ -140,8 +140,9 @@ export default function Game() {
                   currentUserId={user.oderId} canVote={alive && connected} timer={timer} onVote={id => socketService.castVote(room.code, id)} />}
                 {currentPhase === GamePhase.RESOLUTION && voteResult &&
                   <AttentionDialog label="Ballot result" reopenLabel="See the verdict" timer={timer}>
-                    <section className="match-panel match-report">
-                      <p className="match-kicker"><FiFileText /> Ballot result</p>
+                    <section className="match-panel match-report match-verdict">
+                      <span className="match-verdict-mark" aria-hidden="true"><FiFileText /></span>
+                      <p className="match-kicker">Ballot result</p>
                       <h2>{voteResult.eliminatedId ? `${nameOf(voteResult.eliminatedId)} was eliminated.` : 'No one was eliminated.'}</h2>
                     </section>
                   </AttentionDialog>}

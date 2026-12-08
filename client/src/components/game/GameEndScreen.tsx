@@ -25,7 +25,8 @@ export default function GameEndScreen({ winner, players, won, observing, host, c
       <section className="match-phase match-finale">
         <div className="match-scene-art" aria-hidden="true" />
         <div className="match-phase-content">
-          <p className="match-kicker"><FiAward aria-hidden="true" /> Game over</p>
+          <span className="match-verdict-mark" aria-hidden="true"><FiAward /></span>
+          <p className="match-kicker">Game over</p>
           <h1>{titles[winner]}</h1>
           <p>{winner === WinCondition.DRAW ? 'The round has ended.' : observing ? 'The table’s roles are now public.' : won ? 'You won this round.' : 'Your side lost this round.'}</p>
         </div>

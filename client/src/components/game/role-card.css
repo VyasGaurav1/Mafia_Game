@@ -1,0 +1,133 @@
+.match-attention.private-role-dialog {
+  --role-brass: #e8bf81;
+  width: min(690px, calc(100% - 26px));
+  background: #18141b;
+  border-color: #927044;
+  color: #f8eee0;
+  padding: 0;
+}
+.private-role-dialog[data-revealed="false"] { width: min(420px, calc(100% - 26px)); }
+.private-role-header, .private-role-footer {
+  position: sticky;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  background: #18141b;
+  padding: 10px 16px;
+}
+.private-role-header { top: 0; justify-content: space-between; gap: 12px; border-bottom: 1px solid #443443; }
+.private-role-header p, .private-role-faction {
+  color: var(--role-brass);
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.private-role-header p { display: flex; align-items: center; gap: 8px; }
+.private-role-header button { flex: none; min-width: 44px; padding-inline: 9px; }
+.private-role-footer { bottom: 0; justify-content: flex-end; border-top: 1px solid #443443; }
+.private-role-footer .match-primary { background: var(--role-brass); }
+.private-role-back {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  padding: 27px 23px 30px;
+  background: radial-gradient(ellipse at 50% 18%, #4d2734, #201720 72%);
+}
+.private-role-back h2, .private-role-face h2 {
+  font: 700 clamp(1.75rem, 6vw, 3rem)/1.08 Cinzel, Georgia, serif;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+.private-role-back p { max-width: 27ch; color: #e0cfd4; }
+.private-role-seal {
+  width: clamp(90px, 22vw, 126px);
+  aspect-ratio: 5/7;
+  display: grid;
+  place-items: center;
+  color: #ffe0ac;
+  border: 1px solid #af8150;
+  outline: 1px solid #f7d39b72;
+  outline-offset: -7px;
+  border-radius: 8px;
+  background:
+    radial-gradient(ellipse, #411e2b 25%, #411e2b50 74%),
+    repeating-linear-gradient(135deg, #784655 0 1px, #382331 1px 8px);
+  box-shadow: 0 12px 35px #140915a6, inset 0 0 15px #140915b3;
+  transform: rotate(-5deg);
+}
+.private-role-seal svg { width: 36%; height: auto; }
+.private-role-face {
+  display: grid;
+  grid-template-columns: minmax(175px, .85fr) minmax(0, 1.15fr);
+  border: 1px solid color-mix(in srgb, var(--role-ink) 62%, #49343a);
+  border-radius: 9px;
+  overflow: hidden;
+  margin: 13px;
+  background: #211a23;
+  animation: private-role-turn .42s var(--match-decelerate) both;
+}
+.private-role-face[data-faction="TOWN"] { background: #172122; }
+.private-role-face[data-faction="MAFIA"] { background: #25191e; }
+.private-role-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  min-height: 295px;
+  color: var(--role-ink);
+  background:
+    radial-gradient(ellipse at 45% 40%, #6953475b, #16111bdc 79%),
+    url('/images/town.webp') 59% 55% / cover;
+}
+.private-role-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 34%; }
+.private-role-art::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 1px solid color-mix(in srgb, var(--role-ink) 48%, transparent);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.private-role-mark { font-size: 4rem; }
+.private-role-insignia {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  width: 37px;
+  height: 37px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--role-ink);
+  border-radius: 50%;
+  color: var(--role-ink);
+  background: #161219e0;
+  font-size: 16px;
+}
+.private-role-details { display: grid; align-content: center; padding: clamp(17px, 4vw, 29px); }
+.private-role-faction { color: var(--role-ink); }
+.private-role-dialog .private-role-face h2 { margin: 6px 0 15px; overflow-wrap: anywhere; }
+.private-role-face h2:focus { outline: none; }
+.private-role-rules { display: grid; gap: 12px; margin: 0; }
+.private-role-rules > div { padding-top: 9px; border-top: 1px solid #ffffff24; }
+.private-role-rules dt { display: flex; align-items: center; gap: 7px; color: var(--role-ink); font-weight: 700; }
+.private-role-rules dd { margin: 3px 0 0; font-size: .92rem; color: #eee2e3; overflow-wrap: anywhere; }
+.private-role-allies { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; }
+.private-role-allies li { border: 1px solid #a2756f; border-radius: 5px; padding: 1px 6px; }
+@keyframes private-role-turn {
+  from { opacity: 0; transform: perspective(1000px) rotateY(-68deg); }
+  to { opacity: 1; transform: perspective(1000px) rotateY(0); }
+}
+@media (max-width: 575px) {
+  .private-role-face { grid-template-columns: 1fr; margin: 9px; }
+  .private-role-art { min-height: clamp(100px, 23dvh, 170px); }
+  .private-role-art img { object-position: center 32%; }
+  .private-role-mark { font-size: 3rem; }
+  .private-role-insignia { width: 31px; height: 31px; }
+  .private-role-details { padding-top: 13px; }
+  .private-role-dialog .private-role-face h2 { margin-bottom: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .private-role-face { animation: none; }
+}

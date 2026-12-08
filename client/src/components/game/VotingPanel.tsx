@@ -24,7 +24,7 @@ export default function VotingPanel({ players, candidates, votes, hasVoted, curr
         <ActionPrompt phase={GamePhase.VOTING} targets={choices} currentUserId={currentUserId}
           votes={votes} allowSkip={allowSkip} onConfirm={onVote} />
       </AttentionDialog>}
-    <section className="match-panel" aria-live="polite">
+    <section className={submitted ? 'match-panel match-confirmation' : 'match-panel'} aria-live="polite">
       <p className="match-kicker"><FiCheckCircle aria-hidden="true" /> Town ballot</p>
       <h2>{submitted ? 'Your vote is in' : 'Voting in progress'}</h2>
       <p className="match-muted">{hasVoted.length} of {players.length} players have voted.</p>

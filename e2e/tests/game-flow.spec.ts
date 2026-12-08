@@ -30,7 +30,7 @@ test('two people join, refresh and keep their seats', async ({ page, browser }) 
     await second.getByRole('button', { name:'Join room' }).click();
     await expect(second).toHaveURL(/\/lobby\//);
     await expect(page.getByText('Riley', {exact:true}).first()).toBeVisible();
-    await second.reload();
+    await second.reload({waitUntil:'domcontentloaded'});
     await expect(second.getByText('Morgan', {exact:true}).first()).toBeVisible();
     expect(await second.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   } finally { await guest.close(); }
@@ -65,9 +65,14 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
     }));
     await page.getByRole('button', {name:'Start game'}).click();
     const roles = await Promise.all(table.map(async seat => {
-      await seat.getByRole('button', {name:/Reveal my role|My role/}).click();
       const card = seat.getByRole('dialog',{name:'Your private role card'});
+      await expect(card.getByRole('heading', {name:'Your role card'})).toBeVisible();
+      await expect(card.getByText('How you win', {exact:true})).toHaveCount(0);
+      await card.getByRole('button', {name:'Reveal my role'}).click();
+      await expect(card.getByText('How you win', {exact:true})).toBeVisible();
       const role = await card.getByRole('heading').innerText();
+      await expect(card.getByRole('heading')).toBeFocused();
+      await expect.poll(() => card.locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBeTruthy();
       await card.getByRole('button',{name:'Close role card'}).click();
       return role;
     }));
@@ -96,7 +101,7 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
     await expect(mafiaPrompt.getByRole('radio',{name:new RegExp(names[detective])})).toBeChecked();
     await choose(mafia, detective, 'Confirm target');
     await table[doctor].setViewportSize({ width: 390, height: 664 });
-    await table[doctor].reload();
+    await table[doctor].reload({waitUntil:'domcontentloaded'});
     const doctorPrompt = table[doctor].getByRole('dialog',{name:'Your private night action'});
     await expect(doctorPrompt).toBeVisible();
     expect(await doctorPrompt.evaluate(element => element.getBoundingClientRect().width < innerWidth)).toBeTruthy();
@@ -127,7 +132,8 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
   } finally { await Promise.all(contexts.map(context => context.close())); }
 });
 
-test('host can fill empty seats with bots and start', async ({page}) => {
+test('host can fill seats with bots and reveal a role with reduced motion', async ({page}) => {
+  await page.emulateMedia({reducedMotion:'reduce'});
   await createTable(page);
   const start = page.getByRole('button',{name:'Start game'});
   await expect(start).toBeDisabled();
@@ -135,7 +141,9 @@ test('host can fill empty seats with bots and start', async ({page}) => {
   await expect(page.getByText('Bot',{exact:true})).toHaveCount(4);
   await expect(start).toBeEnabled();
   await start.click();
-  await expect(page.getByRole('button',{name:/Reveal my role|My role/})).toBeVisible();
+  const card = page.getByRole('dialog',{name:'Your private role card'});
+  await card.getByRole('button',{name:'Reveal my role'}).click();
+  await expect(card.locator('.private-role-face')).toHaveCSS('animation-name','none');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 

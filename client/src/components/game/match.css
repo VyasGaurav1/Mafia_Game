@@ -45,7 +45,7 @@
 .match-phase-content { max-width: 660px; align-self: center; animation: match-phase-in .32s ease-out; }
 .match-waiting h1 { font: 500 clamp(30px, 5vw, 48px)/1.1 Georgia, serif; margin: 8px 0 12px; }
 .match-shell h1, .match-shell h2, .match-shell p { margin: 0; }
-.match-phase h1, .match-role-card h2 {
+.match-phase h1 {
   font: 500 clamp(34px, 4.25vw, 64px)/1.08 Georgia, 'Times New Roman', serif;
   text-wrap: balance; letter-spacing: -.045em;
 }
@@ -125,12 +125,9 @@
 .match-early-vote form > div, .match-leave-card > div { display: flex; gap: 9px; flex-wrap: wrap; }
 .match-dialog { padding: 0; margin: auto; width: min(430px, calc(100% - 28px)); max-height: calc(100dvh - 32px); overflow: auto; background: #201e23; color: var(--paper); border: 1px solid #635856; border-radius: 12px; }
 .match-dialog::backdrop { background: #09090ce6; }
-.match-role-card, .match-leave-card { position: relative; padding: 30px; }
+.match-leave-card { position: relative; padding: 30px; }
 .match-dialog-close { position: absolute; top: 10px; right: 10px; min-width: 44px; }
-.match-role-emblem { display: grid; place-items: center; width: 76px; height: 92px; margin: 28px 0 12px; border: 1px solid #8e7f68; border-radius: 6px; background: repeating-linear-gradient(45deg, #393237 0px, #393237 3px, #332d30 3px, #332d30 5px); color: #f1d6a5; font-size: 34px; }
-.match-role-team { margin: 7px 0 14px !important; color: var(--phase-ink); font-weight: 550; }
-.match-allies { margin-top: 14px !important; overflow-wrap: anywhere; }
-.match-role-card > .match-primary, .match-leave-card > div { margin-top: 20px; }
+.match-leave-card > div { margin-top: 20px; }
 .match-leave-card h2 { padding-right: 32px; margin-bottom: 10px; }
 .match-rematch { display: flex; justify-content: center; text-align: center; }
 .match-end { max-width: 860px; margin: auto; }
@@ -167,7 +164,7 @@
   .match-controls .match-tool { padding-inline: 9px; }
   .match-choices { grid-template-columns: 1fr; }
   .match-main-column { gap: 12px; }
-  .match-role-card, .match-leave-card { padding: 22px; }
+  .match-leave-card { padding: 22px; }
   .match-identity { min-height: 54px; margin-bottom: 4px; }
   .match-chat-status, .match-note, .match-network { font-size: 13px; }
 }
@@ -263,7 +260,7 @@
     color-mix(in srgb, var(--phase-vignette) 73%, transparent) 48%, transparent 91%);
   border-color: color-mix(in srgb, var(--phase-ink) 46%, transparent);
 }
-.match-phase h1, .match-phase-title strong, .match-role-card h2 {
+.match-phase h1, .match-phase-title strong {
   font-family: Cinzel, Georgia, serif;
   letter-spacing: -.03em;
 }
@@ -326,4 +323,47 @@ html:has(.match-dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .match-phase-curtain { display: none; }
   .match-world-art, .match-attention[open], .match-attention::backdrop { animation: none; }
+}
+
+.match-choice:has(input:checked) { background: color-mix(in srgb, var(--phase-ink) 12%, #232228); }
+.match-choice:has(input:checked) .match-radio svg { animation: match-check .18s var(--match-decelerate) both; }
+.match-action-confirm { transition: transform .12s var(--match-decelerate); }
+.match-action-confirm:active:enabled { transform: scale(.97); }
+.match-confirmation svg { animation: match-check .28s var(--match-decelerate) both; }
+
+.match-clock[data-urgent="true"] { border-color: #ffada3; color: #ffd0c8; }
+.match-clock[data-urgent="true"] svg { color: #ffada3; animation: match-clock-alert .36s var(--match-decelerate) both; }
+.match-verdict-mark {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 13px;
+  border: 1px solid var(--phase-ink);
+  border-radius: 50%;
+  color: var(--phase-ink);
+  background: #17131cbb;
+  box-shadow: 0 6px 14px #08070b65;
+  animation: match-verdict-stamp .36s var(--match-decelerate) both;
+}
+.match-verdict-mark svg { width: 22px; height: 22px; }
+
+@keyframes match-check {
+  from { transform: scale(.76); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes match-clock-alert {
+  0%, 100% { transform: none; }
+  40% { transform: scale(1.22); }
+}
+@keyframes match-verdict-stamp {
+  from { transform: translateY(-6px) scale(1.13); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .match-choice:has(input:checked) .match-radio svg,
+  .match-confirmation svg,
+  .match-clock[data-urgent="true"] svg,
+  .match-verdict-mark { animation: none; }
+  .match-action-confirm:active:enabled { transform: none; }
 }
