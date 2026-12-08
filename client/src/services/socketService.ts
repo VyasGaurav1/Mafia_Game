@@ -1,424 +1,228 @@
-/**
- * Socket.IO Client Service
- * Manages real-time communication with the game server
- */
-
 import { io, Socket } from 'socket.io-client';
 import { useGameStore } from '@/store/gameStore';
-import { 
-  IRoom, 
-  IPlayer, 
-  IChatMessage, 
-  INightResult
-} from '@/types';
+import { GamePhase, IChatMessage, IGameState, INightResult, IRoom, IRoomSettings } from '@/types';
 
-// Use current domain in production, localhost in development
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 
-  (window.location.hostname === 'localhost' ? 'http://localhost:3001' : window.location.origin);
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_API_URL?.replace(/\/api\/?$/, '') || window.location.origin;
+const SEAT_KEY = 'mafia-room-seat';
+
+interface RoomReply {
+  success: boolean;
+  error?: string;
+  room?: IRoom;
+  rooms?: IRoom[];
+}
 
 class SocketService {
   private socket: Socket | null = null;
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
+  private identity = '';
+  private connecting: Promise<void> | null = null;
 
-  /**
-   * Get the raw socket instance (for advanced use)
-   */
-  getSocket(): Socket | null {
-    return this.socket;
+  getSocket() { return this.socket; }
+  isConnected() { return this.socket?.connected === true; }
+
+  hasSeat(code: string, userId: string) {
+    return sessionStorage.getItem(SEAT_KEY) === JSON.stringify([code, userId]);
   }
 
-  /**
-   * Initialize socket connection
-   */
+  private rememberRoom(room: IRoom, userId: string) {
+    sessionStorage.setItem(SEAT_KEY, JSON.stringify([room.code, userId]));
+    useGameStore.getState().setRoom(room);
+  }
+
   connect(oderId: string, username: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (this.socket?.connected) {
-        resolve();
-        return;
-      }
-
-      this.socket = io(SOCKET_URL, {
-        auth: {
-          oderId,
-          username
-        },
-        transports: ['websocket', 'polling'],
-        reconnection: true,
-        reconnectionAttempts: this.maxReconnectAttempts,
-        reconnectionDelay: 1000,
-        timeout: 10000
-      });
-
-      this.socket.on('connect', () => {
-        console.log('Socket connected:', this.socket?.id);
-        this.reconnectAttempts = 0;
-        this.setupEventListeners();
-        resolve();
-      });
-
-      this.socket.on('connect_error', (error) => {
-        console.error('Socket connection error:', error);
-        this.reconnectAttempts++;
-        if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-          reject(new Error('Failed to connect to server'));
-        }
-      });
-
-      this.socket.on('disconnect', (reason) => {
-        console.log('Socket disconnected:', reason);
-        useGameStore.getState().setConnectionStatus('disconnected');
-      });
-
-      this.socket.on('reconnect', () => {
-        console.log('Socket reconnected');
-        useGameStore.getState().setConnectionStatus('connected');
-        // Re-join room if was in one
-        const room = useGameStore.getState().room;
-        if (room) {
-          this.reconnectToRoom(room.code, oderId);
-        }
-      });
+    const identity = JSON.stringify([oderId, username]);
+    if (this.identity === identity) {
+      if (this.socket?.connected) return Promise.resolve();
+      if (this.connecting) return this.connecting;
+    }
+    this.disconnect();
+    this.identity = identity;
+    const key = `mafia-seat-key:${oderId}`;
+    const sessionKey = localStorage.getItem(key) || Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(key, sessionKey);
+    const socket = io(SOCKET_URL, {
+      autoConnect: false,
+      auth: { oderId, username, sessionKey },
+      timeout: 10000,
+      reconnectionDelayMax: 5000
     });
+    this.socket = socket;
+    this.setupEventListeners(socket);
+    const store = useGameStore.getState();
+    store.setConnectionStatus('connecting');
+    let previouslyConnected = false;
+    socket.on('connect', async () => {
+      const room = useGameStore.getState().room;
+      if (previouslyConnected && room && this.hasSeat(room.code, oderId)) {
+        try {
+          await this.joinRoom(room.code, oderId, username);
+        } catch (error) {
+          if (!socket.connected || this.socket !== socket) return;
+          this.forgetRoom();
+          store.setError(error instanceof Error ? error.message : 'Could not recover your seat.');
+        }
+      }
+      previouslyConnected = true;
+      if (this.socket === socket && socket.connected) store.setConnectionStatus('connected');
+    });
+    socket.on('disconnect', () => store.setConnectionStatus('disconnected'));
+    socket.io.on('reconnect_attempt', () => store.setConnectionStatus('connecting'));
+
+    const attempt = new Promise<void>((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('connect_error', () => {
+        if (previouslyConnected) return;
+        socket.disconnect();
+        store.setConnectionStatus('disconnected');
+        reject(new Error('The game server could not be reached. Try connecting again.'));
+      });
+      // Also settle a pending attempt if the player switches identity or leaves.
+      socket.io.once('close', () => reject(new Error('Connection closed. Please try again.')));
+      socket.connect();
+    });
+    this.connecting = attempt.finally(() => {
+      if (this.socket === socket) this.connecting = null;
+    });
+    return this.connecting;
   }
 
-  /**
-   * Setup all event listeners
-   */
-  private setupEventListeners(): void {
-    if (!this.socket) return;
-
+  private setupEventListeners(socket: Socket) {
     const store = useGameStore.getState();
-
-    // Room events
-    this.socket.on('room:updated', (room: IRoom) => {
-      store.setRoom(room);
-    });
-
-    this.socket.on('room:playerJoined', (player: IPlayer) => {
-      store.addPlayer(player);
-    });
-
-    this.socket.on('room:playerLeft', (playerId: string) => {
-      store.removePlayer(playerId);
-    });
-
-    this.socket.on('room:playerKicked', (playerId: string) => {
-      const currentUser = store.user;
-      if (currentUser?.oderId === playerId) {
-        store.clearGame();
-        store.setError('You have been kicked from the room');
+    socket.on('room:updated', store.setRoom);
+    socket.on('room:lobby', (room: IRoom) => store.resetMatch(room));
+    socket.on('room:playerJoined', store.addPlayer);
+    socket.on('room:playerLeft', store.removePlayer);
+    socket.on('room:playerKicked', (id: string) => {
+      if (id === useGameStore.getState().user?.oderId) {
+        this.forgetRoom();
+        store.setError('You were removed from the room.');
       } else {
-        store.removePlayer(playerId);
+        store.removePlayer(id);
       }
     });
-
-    this.socket.on('room:error', ({ message }) => {
+    socket.on('room:error', ({ message, code }) => {
+      if (code === 'SEAT_MOVED') this.forgetRoom();
       store.setError(message);
     });
+    socket.on('error', ({ message }) => store.setError(message));
 
-    // Game events
-    this.socket.on('game:started', (gameState) => {
-      store.setGameState(gameState);
+    socket.on('game:started', (state: IGameState) => {
+      const room = useGameStore.getState().room;
+      if (room) store.resetMatch({ ...room, isGameActive: true, currentPhase: state.phase });
+      store.setGameState(state);
     });
-
-    this.socket.on('game:phaseChange', ({ phase, timer, dayNumber }) => {
-      console.log('[Socket] Phase changed to:', phase, 'timer:', timer, 'dayNumber:', dayNumber);
+    socket.on('game:stateUpdate', (state: IGameState) => {
+      // The socket may have missed an entire turn while the device slept.
+      store.setPhase(state.phase);
+      store.setGameState(state);
+    });
+    socket.on('game:phaseChange', ({ phase, timer, dayNumber }) => {
       store.setPhase(phase);
       store.setTimer(timer);
       store.setDayNumber(dayNumber);
-      
-      // Clear votes when transitioning to voting phase to allow new votes
-      if (phase === 'VOTING') {
-        store.clearVotes();
-      }
+      if (phase === GamePhase.VOTING) store.clearVotes();
     });
-
-    this.socket.on('game:roleReveal', ({ role, team, teammates }) => {
-      console.log('[Socket] Role revealed:', role, 'team:', team, 'teammates:', teammates);
-      store.setPlayerRole(role, team, teammates);
-      
-      // Also update the current user's role in the room players list
-      const currentRoom = store.room;
-      const currentUser = store.user;
-      if (currentRoom && currentUser) {
-        const updatedPlayers = currentRoom.players.map(p => 
-          p.oderId === currentUser.oderId 
-            ? { ...p, role, team } 
-            : p
-        );
-        store.setRoom({ ...currentRoom, players: updatedPlayers });
-      }
-    });
-
-    this.socket.on('game:stateUpdate', (state) => {
-      store.setGameState(state);
-    });
-
-    this.socket.on('game:end', ({ winner, winningTeam, winningPlayers }) => {
+    socket.on('game:roleReveal', ({ role, team, teammates }) => store.setPlayerRole(role, team, teammates));
+    socket.on('game:end', ({ winner, winningTeam, winningPlayers, allPlayers }) => {
+      const room = useGameStore.getState().room;
+      if (room && allPlayers) store.setRoom({ ...room, players: allPlayers, currentPhase: GamePhase.GAME_OVER });
       store.setGameEnd(winner, winningTeam, winningPlayers);
     });
-
-    // Timer events
-    this.socket.on('timer:update', ({ remaining, phase: _phase }) => {
-      store.setTimer(remaining);
+    socket.on('timer:update', ({ remaining, phase }) => {
+      if (phase === useGameStore.getState().currentPhase) store.setTimer(remaining);
     });
-
-    this.socket.on('timer:roleSpecific', ({ remaining, forRole }) => {
-      store.setRoleTimer(remaining, forRole);
-    });
-
-    // Night events
-    this.socket.on('night:actionRequired', ({ role, timer, validTargets }) => {
-      console.log('[Socket] Night action required for role:', role, 'validTargets:', validTargets);
+    socket.on('timer:roleSpecific', ({ remaining, forRole }) => store.setRoleTimer(remaining, forRole));
+    socket.on('night:actionRequired', ({ role, timer, validTargets }) => {
       store.setActionRequired(true, validTargets);
       store.setRoleTimer(timer, role);
     });
-
-    this.socket.on('night:actionConfirmed', ({ actionType: _actionType }) => {
-      console.log('[Socket] Night action confirmed:', _actionType);
+    socket.on('night:actionConfirmed', ({ phase }) => {
+      if (phase && phase !== useGameStore.getState().currentPhase) return;
       store.setActionRequired(false, []);
       store.setHasActed(true);
     });
-
-    this.socket.on('night:result', (result: INightResult) => {
-      store.setNightResult(result);
-    });
-
-    this.socket.on('night:detectiveResult', ({ targetId, isGuilty }) => {
-      store.setInvestigationResult(targetId, isGuilty);
-    });
-
-    this.socket.on('night:donResult', ({ targetId, isDetective }) => {
-      store.setDonResult(targetId, isDetective);
-    });
-
-    // Day/Chat events
-    this.socket.on('day:chat', (message: IChatMessage) => {
-      store.addChatMessage(message);
-    });
-
-    this.socket.on('mafia:chat', (message: IChatMessage) => {
-      store.addMafiaMessage(message);
-    });
-
-    // Vote events
-    this.socket.on('vote:started', ({ timer, candidates: _candidates }) => {
+    socket.on('night:result', (result: INightResult) => store.setNightResult(result));
+    socket.on('night:detectiveResult', ({ targetId, isGuilty }) => store.setInvestigationResult(targetId, isGuilty));
+    socket.on('night:donResult', ({ targetId, isDetective }) => store.setDonResult(targetId, isDetective));
+    socket.on('day:chat', (message: IChatMessage) => store.addChatMessage(message));
+    socket.on('mafia:chat', (message: IChatMessage) => store.addMafiaMessage(message));
+    socket.on('vote:started', ({ timer, candidates }) => {
+      store.clearVotes();
+      store.setVoteCandidates(candidates);
       store.setTimer(timer);
     });
-
-    this.socket.on('vote:update', ({ votes, hasVoted }) => {
-      store.setVotes(votes, hasVoted);
-    });
-
-    this.socket.on('vote:result', ({ eliminatedId, eliminatedRole, voteCounts }) => {
-      store.setVoteResult(eliminatedId, eliminatedRole, voteCounts);
-    });
-
-    // Player events
-    this.socket.on('player:eliminated', ({ playerId, role, reason }) => {
-      store.eliminatePlayer(playerId, role, reason);
-    });
-
-    this.socket.on('player:disconnected', (playerId: string) => {
-      store.setPlayerDisconnected(playerId);
-    });
-
-    this.socket.on('player:reconnected', (playerId: string) => {
-      store.setPlayerReconnected(playerId);
-    });
-
-    // Mafia events
-    this.socket.on('mafia:voteUpdate', (votes: Record<string, string>) => {
-      store.setMafiaVotes(votes);
-    });
-
-    // Error events
-    this.socket.on('error', ({ message, code: _code }) => {
-      store.setError(message);
-    });
+    socket.on('vote:update', ({ votes, hasVoted }) => store.setVotes(votes, hasVoted));
+    socket.on('vote:result', ({ eliminatedId, eliminatedRole, voteCounts }) => store.setVoteResult(eliminatedId, eliminatedRole, voteCounts));
+    socket.on('player:eliminated', ({ playerId, role, reason }) => store.eliminatePlayer(playerId, role, reason));
+    socket.on('player:disconnected', (id: string) => store.setPlayerDisconnected(id));
+    socket.on('player:reconnected', (id: string) => store.setPlayerReconnected(id));
+    socket.on('mafia:voteUpdate', store.setMafiaVotes);
   }
 
-  /**
-   * List public rooms available to join
-   */
-  listPublicRooms(): Promise<IRoom[]> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) {
-        reject(new Error('Socket not connected'));
-        return;
-      }
-
-      this.socket.emit('room:list', (response: { success: boolean; rooms?: IRoom[]; error?: string }) => {
-        if (response.success && response.rooms) {
-          resolve(response.rooms);
-        } else {
-          reject(new Error(response.error || 'Failed to list rooms'));
-        }
-      });
-    });
+  private async request(event: string, ...args: unknown[]): Promise<RoomReply> {
+    if (!this.socket?.connected) throw new Error('Reconnect to the game server and try again.');
+    let response: RoomReply;
+    try {
+      response = await this.socket.timeout(10000).emitWithAck(event, ...args);
+    } catch {
+      throw new Error('The game server did not respond. Please try again.');
+    }
+    if (!response?.success) throw new Error(response?.error || 'The game server could not complete that request.');
+    return response;
   }
 
-  /**
-   * Create a new room
-   */
-  createRoom(name: string, visibility: 'PUBLIC' | 'PRIVATE', settings?: any): Promise<IRoom> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) {
-        reject(new Error('Socket not connected'));
-        return;
-      }
-
-      this.socket.emit('room:create', { name, visibility, settings }, (response: { success: boolean; room?: IRoom; error?: string }) => {
-        if (response.success && response.room) {
-          useGameStore.getState().setRoom(response.room);
-          resolve(response.room);
-        } else {
-          reject(new Error(response.error || 'Failed to create room'));
-        }
-      });
-    });
+  async listPublicRooms(): Promise<IRoom[]> {
+    return (await this.request('room:list')).rooms ?? [];
   }
 
-  /**
-   * Join an existing room
-   */
-  joinRoom(roomCode: string, userId: string, username: string): Promise<IRoom> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) {
-        reject(new Error('Socket not connected'));
-        return;
-      }
-
-      this.socket.emit('room:join', { roomCode, userId, username }, (response: { success: boolean; room?: IRoom; error?: string }) => {
-        if (response.success && response.room) {
-          useGameStore.getState().setRoom(response.room);
-          resolve(response.room);
-        } else {
-          reject(new Error(response.error || 'Failed to join room'));
-        }
-      });
-    });
+  async createRoom(name: string, visibility: 'PUBLIC' | 'PRIVATE', settings?: Partial<IRoomSettings>): Promise<IRoom> {
+    const response = await this.request('room:create', { name, visibility, settings });
+    if (!response.room) throw new Error('The room could not be created.');
+    useGameStore.getState().resetMatch(response.room);
+    this.rememberRoom(response.room, useGameStore.getState().user!.oderId);
+    return response.room;
   }
 
-  /**
-   * Leave current room
-   */
-  leaveRoom(roomId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('room:leave', roomId);
+  async joinRoom(roomCode: string, userId: string, username: string): Promise<IRoom> {
+    const response = await this.request('room:join', { roomCode, userId, username });
+    if (!response.room) throw new Error('The room could not be joined.');
+    this.rememberRoom(response.room, userId);
+    return response.room;
+  }
+
+  private forgetRoom() {
+    sessionStorage.removeItem(SEAT_KEY);
     useGameStore.getState().clearGame();
   }
 
-  /**
-   * Kick a player (host only)
-   */
-  kickPlayer(roomId: string, targetId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('room:kick', { roomId, targetId });
+  leaveRoom(roomId: string) {
+    if (this.socket?.connected) this.socket.emit('room:leave', roomId);
+    this.forgetRoom();
   }
 
-  /**
-   * Request a removal vote for a player
-   */
-  requestRemovalVote(roomId: string, targetId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('vote:requestRemoval', { roomId, targetId });
+  private send(event: string, data: unknown) {
+    if (this.socket?.connected) this.socket.emit(event, data);
+    else useGameStore.getState().setError('Reconnecting. Try again when you are back at the table.');
   }
 
-  /**
-   * Update room settings (host only)
-   */
-  updateSettings(roomId: string, settings: any): void {
-    if (!this.socket) return;
-    this.socket.emit('room:updateSettings', { roomId, settings });
-  }
+  kickPlayer(roomId: string, targetId: string) { this.send('room:kick', { roomId, targetId }); }
+  requestRemovalVote(roomId: string, targetId: string) { this.send('vote:requestRemoval', { roomId, targetId }); }
+  async updateSettings(roomId: string, settings: Partial<IRoomSettings>) { await this.request('room:updateSettings', { roomId, settings }); }
+  async updateVisibility(roomId: string, visibility: 'PUBLIC' | 'PRIVATE') { await this.request('room:updateVisibility', { roomId, visibility }); }
+  async startGame(roomId: string) { await this.request('game:start', roomId); }
+  async addBots(roomId: string) { await this.request('room:addBots', roomId); }
+  async returnToLobby(roomId: string) { await this.request('room:rematch', roomId); }
+  performNightAction(roomId: string, targetId: string) { this.send('night:action', { roomId, targetId }); }
+  sendDayChat(roomId: string, content: string) { this.send('day:chat', { roomId, content }); }
+  sendMafiaChat(roomId: string, content: string) { this.send('mafia:chat', { roomId, content }); }
+  castVote(roomId: string, targetId: string) { this.send('vote:cast', { roomId, targetId }); }
 
-  /**
-   * Update room visibility (host only)
-   */
-  updateVisibility(roomId: string, visibility: 'PUBLIC' | 'PRIVATE'): void {
-    if (!this.socket) return;
-    this.socket.emit('room:updateVisibility', { roomId, visibility });
-  }
-
-  /**
-   * Start the game (host only)
-   */
-  startGame(roomId: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) {
-        reject(new Error('Socket not connected'));
-        return;
-      }
-
-      this.socket.emit('game:start', roomId, (response: { success: boolean; error?: string }) => {
-        if (response.success) {
-          resolve();
-        } else {
-          reject(new Error(response.error || 'Failed to start game'));
-        }
-      });
-    });
-  }
-
-  /**
-   * Perform a night action
-   */
-  performNightAction(roomId: string, targetId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('night:action', { roomId, targetId });
-  }
-
-  /**
-   * Send a day chat message
-   */
-  sendDayChat(roomId: string, content: string): void {
-    if (!this.socket) return;
-    this.socket.emit('day:chat', { roomId, content });
-  }
-
-  /**
-   * Send a mafia chat message
-   */
-  sendMafiaChat(roomId: string, content: string): void {
-    if (!this.socket) return;
-    this.socket.emit('mafia:chat', { roomId, content });
-  }
-
-  /**
-   * Cast a vote
-   */
-  castVote(roomId: string, targetId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('vote:cast', { roomId, targetId });
-  }
-
-  /**
-   * Reconnect to a room
-   */
-  reconnectToRoom(roomCode: string, oderId: string): void {
-    if (!this.socket) return;
-    this.socket.emit('player:reconnect', { roomId: roomCode, oderId });
-  }
-
-  /**
-   * Disconnect socket
-   */
-  disconnect(): void {
-    if (this.socket) {
-      this.socket.disconnect();
-      this.socket = null;
-    }
-  }
-
-  /**
-   * Check if connected
-   */
-  isConnected(): boolean {
-    return this.socket?.connected || false;
+  disconnect() {
+    this.socket?.disconnect();
+    this.socket?.removeAllListeners();
+    this.socket = null;
+    this.connecting = null;
   }
 }
 
-// Singleton instance
 export const socketService = new SocketService();

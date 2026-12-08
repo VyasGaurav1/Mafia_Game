@@ -25,19 +25,25 @@ export const securityHeaders = (req: Request, res: Response, next: NextFunction)
 export const getHelmetConfig = (): HelmetOptions => {
   const corsOrigins = Array.isArray(config.cors.origin) ? config.cors.origin : [config.cors.origin];
   
+  const googleIdentity = 'https://accounts.google.com/gsi/';
+  const styleSources = ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', googleIdentity + 'style'];
+  const fontSources = ["'self'", 'https://fonts.gstatic.com'];
+
   if (config.env === 'production') {
     return {
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       contentSecurityPolicy: {
         directives: {
+          upgradeInsecureRequests: process.env.CSP_UPGRADE_INSECURE_REQUESTS === 'false' ? null : [],
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
+          scriptSrc: ["'self'", googleIdentity + 'client'],
+          styleSrc: styleSources,
           imgSrc: ["'self'", 'data:', 'https:'],
-          connectSrc: ["'self'", ...corsOrigins],
-          fontSrc: ["'self'"],
+          connectSrc: ["'self'", googleIdentity, ...corsOrigins],
+          fontSrc: fontSources,
           objectSrc: ["'none'"],
           mediaSrc: ["'self'"],
-          frameSrc: ["'none'"]
+          frameSrc: [googleIdentity]
         }
       },
       hsts: {
@@ -57,11 +63,11 @@ export const getHelmetConfig = (): HelmetOptions => {
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", googleIdentity + 'client'],
+        styleSrc: styleSources,
         imgSrc: ["'self'", 'data:', 'https:'],
-        connectSrc: ["'self'", ...corsOrigins, 'ws:', 'wss:'],
-        fontSrc: ["'self'"],
+        connectSrc: ["'self'", googleIdentity, ...corsOrigins, 'ws:', 'wss:'],
+        fontSrc: fontSources,
         objectSrc: ["'none'"]
       }
     },

@@ -10,8 +10,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import path from 'path';
+import { existsSync } from 'fs';
 
 import config from './config';
+import { databaseManager } from './config/database';
 import logger from './utils/logger';
 import routes from './routes';
 import { setupSocketHandlers } from './socket/handlers';
@@ -27,6 +29,7 @@ throwIfErrors(configErrors);
 
 // Create Express app
 const app = express();
+if (process.env.RENDER === 'true') app.set('trust proxy', 1);
 const httpServer = createServer(app);
 
 // Create Socket.IO server
@@ -69,14 +72,18 @@ if (config.env === 'development') {
 
 // API Routes
 app.use('/api', routes);
+app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found' }));
 
 // Serve static files from client build (production only)
 if (config.env === 'production') {
-  const publicPath = path.join(__dirname, '../public');
+  const bundledClient = path.join(__dirname, '../public');
+  const publicPath = existsSync(path.join(bundledClient, 'index.html'))
+    ? bundledClient : path.join(__dirname, '../../client/dist');
   app.use(express.static(publicPath));
   
   // Handle client-side routing - send all non-API requests to index.html
-  app.get('*', (req, res) => {
+  app.get('*', (req, res, next) => {
+    if (path.extname(req.path) || !existsSync(path.join(publicPath, 'index.html'))) return next();
     res.sendFile(path.join(publicPath, 'index.html'));
   });
 }
@@ -127,6 +134,9 @@ function setupGracefulShutdown(): void {
 // Start server
 async function startServer(): Promise<void> {
   setupGracefulShutdown();
+  if (process.env.MONGODB_URI) {
+    void databaseManager.connect().catch(() => logger.warn('Account storage unavailable. Guest games are available.'));
+  }
 
   httpServer.listen(config.port, () => {
     logger.info(`
@@ -136,7 +146,7 @@ async function startServer(): Promise<void> {
     ║                                                       ║
     ║   Environment: ${config.env.padEnd(38)}║
     ║   Port: ${config.port.toString().padEnd(45)}║
-    ║   Storage: In-Memory Only                             ║
+    ║   Game rooms: In memory                               ║
     ║                                                       ║
     ╚═══════════════════════════════════════════════════════╝
     `);

@@ -256,7 +256,7 @@ class AuthService {
   /**
    * Get current user profile
    */
-  async getProfile(): Promise<UserProfile> {
+  async getProfile(retry = true): Promise<UserProfile> {
     const token = this.getAccessToken();
     if (!token) {
       throw new Error('Not authenticated');
@@ -267,10 +267,10 @@ class AuthService {
     });
 
     if (!response.ok) {
-      if (response.status === 401) {
+      if (response.status === 401 && retry && this.getRefreshToken()) {
         // Try to refresh token
         await this.refreshToken();
-        return this.getProfile();
+        return this.getProfile(false);
       }
       throw new Error('Failed to get profile');
     }

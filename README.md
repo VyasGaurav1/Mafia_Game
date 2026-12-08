@@ -172,16 +172,13 @@ Mafia/
 
 ## 🚢 Deployment
 
-### Docker Compose (Recommended)
-```bash
-docker-compose up -d
-```
+The live site at [mafia.vyas.codes](https://mafia.vyas.codes) uses the root Dockerfile on the existing Render web service. One Node process serves the frontend, API, and Socket.IO at the same origin. Cloudflare DNS points the subdomain at Render. Render deploys the `master` branch.
 
-### Manual Deployment
-1. Build client: `cd client && npm run build`
-2. Build server: `cd server && npm run build`
-3. Serve client with nginx/serve
-4. Run server: `node server/dist/index.js`
+Set `NODE_ENV=production`, `PORT` (provided by Render), and `JWT_SECRET` on the game server. If you choose a separate frontend host, add its exact origin to `CORS_ORIGIN` and set `VITE_API_URL` and `VITE_SOCKET_URL` at client build time.
+
+Guest games run in memory. Set `MONGODB_URI` for account storage. If offering Google sign-in, set `GOOGLE_CLIENT_ID` on the server and the matching `VITE_GOOGLE_CLIENT_ID` at client build time.
+
+After releasing, check both `/api/health` and `/socket.io/?EIO=4&transport=polling` on the configured API origin. Open a room in one browser, then join it by invitation in a second browser.
 
 ## 🧪 Tech Stack
 

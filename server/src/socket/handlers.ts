@@ -1,860 +1,356 @@
-/**
- * Socket.IO Event Handlers
- * Main socket event processing for the game
- */
-
 import { Server, Socket } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
-import { roomManager } from '../services/RoomManager';
-import { chatService } from '../services/ChatService';
 import { GameStateMachine } from '../services/GameStateMachine';
-import {
-  ServerToClientEvents,
-  ClientToServerEvents,
-  RoomVisibility,
-  GamePhase,
-  Role,
-  Team,
-  ActionType,
-  PlayerStatus,
-  WinCondition,
-  IPlayerPublic
-} from '../types';
-import logger, { gameLogger } from '../utils/logger';
+import { roomManager, IRoom } from '../services/RoomManager';
+import { chatService } from '../services/ChatService';
+import { matchmakingService, MatchResult } from '../services/MatchmakingService';
+import { ActionType, ClientToServerEvents, GamePhase, PlayerStatus, Role, ServerToClientEvents, Team } from '../types';
 
-// Extended socket with user data
-interface AuthenticatedSocket extends Socket<ClientToServerEvents, ServerToClientEvents> {
-  oderId?: string;
-  username?: string;
+type GameServer = Server<ClientToServerEvents, ServerToClientEvents>;
+interface SeatSocket extends Socket<ClientToServerEvents, ServerToClientEvents> {
+  oderId: string;
+  username: string;
+  sessionKey: string;
   currentRoom?: string;
 }
 
-/**
- * Setup all socket event handlers
- */
-export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToClientEvents>): void {
-  io.on('connection', (socket: AuthenticatedSocket) => {
-    logger.info(`Socket connected: ${socket.id}`);
+function teamMates(game: GameStateMachine, id: string) {
+  const state = game.getState()!;
+  if (state.teamAssignments.get(id) !== Team.MAFIA) return undefined;
+  return [...state.teamAssignments].filter(([other, team]) => other !== id && team === Team.MAFIA).map(([other]) => other);
+}
 
-    // Handle authentication (simple version - extend with JWT for production)
-    socket.oderId = socket.handshake.auth.oderId || uuidv4();
-    socket.username = socket.handshake.auth.username || `Player_${socket.id.slice(0, 4)}`;
+function publicState(game: GameStateMachine, room: IRoom) {
+  const state = game.getState()!;
+  return {
+    phase: state.phase, dayNumber: state.dayNumber, currentTimer: state.currentTimer,
+    alivePlayers: state.alivePlayers,
+    deadPlayers: room.players.filter(p => state.deadPlayers.includes(p.oderId)).map(p => roomManager.toPublicPlayer(p, room)),
+    votes: game.voteCounts()
+  };
+}
 
-    // ==========================================
-    // ROOM EVENTS
-    // ==========================================
+function ending(game: GameStateMachine, room: IRoom) {
+  const state = game.getState()!;
+  const allPlayers = roomManager.toPublicRoom(room).players;
+  return { winner: state.winner!, winningTeam: state.winningTeam!,
+    winningPlayers: allPlayers.filter(p => state.winningPlayers.includes(p.oderId)), allPlayers };
+}
 
-    /**
-     * List public rooms that are open (in lobby, not started)
-     */
-    socket.on('room:list', async (callback) => {
-      try {
-        const rooms = await roomManager.getPublicRooms();
-        callback({ success: true, rooms });
-      } catch (error: any) {
-        logger.error('Error listing rooms:', error);
-        callback({ success: false, rooms: [], error: error.message });
+function sendRole(socket: SeatSocket, engine: GameStateMachine) {
+  const id = socket.oderId;
+  const state = engine.getState()!;
+  const role = state.roleAssignments.get(id);
+  if (role) socket.emit('game:roleReveal', { role, team: state.teamAssignments.get(id)!, teammates: teamMates(engine, id) });
+}
+
+function sendInvestigation(socket: SeatSocket, game: GameStateMachine) {
+  const result = game.getInvestigation(socket.oderId);
+  if (!result) return;
+  if ('isGuilty' in result) socket.emit('night:detectiveResult', result);
+  else socket.emit('night:donResult', result);
+}
+
+function restoreSeat(socket: SeatSocket, room: IRoom) {
+  const game = roomManager.getGameEngine(room.code);
+  const state = game?.getState();
+  if (game && state) {
+    socket.emit('game:stateUpdate', publicState(game, room));
+    sendRole(socket, game);
+    const prompt = game.getActionPrompt(socket.oderId);
+    if (prompt) socket.emit('night:actionRequired', prompt);
+    sendInvestigation(socket, game);
+    if (state.phase === GamePhase.VOTING) {
+      socket.emit('vote:started', { timer: state.currentTimer, candidates: state.candidates });
+      socket.emit('vote:update', { votes: game.voteCounts(), hasVoted: [...state.votes.keys()] });
+    }
+    if (state.phase === GamePhase.RESOLUTION) socket.emit('vote:result', game.voteResult());
+    if (state.phase === GamePhase.DAY_DISCUSSION && state.lastNightResult) socket.emit('night:result', state.lastNightResult);
+    if (state.phase === GamePhase.GAME_OVER) socket.emit('game:end', ending(game, room));
+  }
+  for (const msg of chatService.getHistory(room.code)) {
+    if (msg.type !== 'mafia') socket.emit('day:chat', msg);
+    else if (state?.teamAssignments.get(socket.oderId) === Team.MAFIA) socket.emit('mafia:chat', msg);
+  }
+}
+
+function setupGameEvents(io: GameServer, room: IRoom, game: GameStateMachine) {
+  const channel = io.to(room.code);
+  const announce = (message: string) => channel.emit('day:chat', chatService.createSystemMessage(room.code, message));
+  const name = (id: string) => room.players.find(p => p.oderId === id)?.username ?? 'A player';
+  game.on('phase:change', (phase: GamePhase, data) => {
+    channel.emit('game:phaseChange', { phase, ...data });
+  });
+  game.on('timer:tick', (remaining, phase) => channel.emit('timer:update', { remaining, phase }));
+  game.on('action:required', (id: string, prompt) => {
+    const player = room.players.find(p => p.oderId === id);
+    if (player?.isConnected) io.to(player.socketId).emit('night:actionRequired', prompt);
+  });
+  game.on('mafia:votes', votes => {
+    for (const player of room.players.filter(p => p.team === Team.MAFIA && p.isConnected && p.status === PlayerStatus.ALIVE)) {
+      io.to(player.socketId).emit('mafia:voteUpdate', votes);
+    }
+  });
+  game.on('night:result', result => {
+    channel.emit('night:result', result);
+    if (!result.deaths.length) announce(result.wasSaved ? 'Someone survived an attack last night.' : 'Everyone survived the night.');
+  });
+  game.on('player:eliminated', (id: string, role: Role | undefined, reason: 'kill' | 'vote' | 'leave') => {
+    channel.emit('player:eliminated', { playerId: id, role, reason });
+    announce(name(id) + ({ vote: ' was voted out.', kill: ' was lost in the night.', leave: ' left the match.' })[reason] +
+      (role ? ' Their role was ' + role.toLowerCase().replace(/_/g, ' ') + '.' : ''));
+  });
+  game.on('bot:chat', (id: string, text: string) => {
+    const msg = chatService.processMessage(room.code, id, name(id), text);
+    if (msg) channel.emit('day:chat', msg);
+  });
+  game.on('vote:started', data => channel.emit('vote:started', data));
+  game.on('vote:update', votes => channel.emit('vote:update', { votes, hasVoted: [...game.getState()!.votes.keys()] }));
+  game.on('vote:tie', () => announce('The vote was tied. Vote again between the tied choices.'));
+  game.on('vote:result', data => {
+    channel.emit('vote:result', data);
+    if (!data.eliminatedId) announce('The vote ended without an elimination.');
+  });
+  game.on('game:end', () => {
+    channel.emit('room:updated', roomManager.toPublicRoom(room));
+    channel.emit('game:end', ending(game, room));
+  });
+}
+
+export function setupSocketHandlers(io: GameServer) {
+  io.on('connection', (rawSocket) => {
+    const socket = rawSocket as SeatSocket;
+    const auth = socket.handshake.auth;
+    socket.oderId = typeof auth.oderId === 'string' && auth.oderId ? auth.oderId : uuidv4();
+    socket.username = String(auth.username || 'Player').trim().slice(0, 40);
+    socket.sessionKey = typeof auth.sessionKey === 'string' && auth.sessionKey.length >= 16 ? auth.sessionKey : socket.id;
+
+    function member(code: string) {
+      const room = roomManager.getRoom(code);
+      if (socket.currentRoom !== code || !room?.players.some(p => p.socketId === socket.id && !p.left && p.oderId === socket.oderId)) {
+        throw new Error('Join this room first');
       }
-    });
-
-    /**
-     * Create a new room
-     */
-    socket.on('room:create', async (payload, callback) => {
-      try {
-        const room = await roomManager.createRoom(
-          socket.oderId!,
-          socket.username!,
-          socket.id,
-          payload.name,
-          payload.visibility,
-          payload.settings
-        );
-
-        socket.currentRoom = room.code;
-        socket.join(room.code);
-
-        const publicRoom = roomManager.toPublicRoom(room);
-        
-        callback({ success: true, room: publicRoom });
-        
-        logger.info(`Room created: ${room.code} by ${socket.username}`);
-      } catch (error: any) {
-        logger.error('Error creating room:', error);
-        callback({ success: false, error: error.message });
-      }
-    });
-
-    /**
-     * Join an existing room
-     */
-    socket.on('room:join', async (payload, callback) => {
-      try {
-        const { room, isReconnect } = await roomManager.joinRoom(
-          payload.roomCode,
-          payload.userId || socket.oderId!,
-          payload.username || socket.username!,
-          socket.id
-        );
-
-        socket.oderId = payload.userId || socket.oderId;
-        socket.username = payload.username || socket.username;
-        socket.currentRoom = room.code;
-        socket.join(room.code);
-
-        const publicRoom = roomManager.toPublicRoom(room);
-        const player = room.players.find(p => p.oderId === socket.oderId);
-
-        callback({ 
-          success: true, 
-          room: publicRoom 
-        });
-
-        if (isReconnect) {
-          // Notify others of reconnection
-          socket.to(room.code).emit('player:reconnected', socket.oderId!);
-          
-          // Send current game state if game is active
-          const gameEngine = roomManager.getGameEngine(room.code);
-          if (gameEngine) {
-            const state = gameEngine.getState();
-            if (state) {
-              // Send role to reconnecting player
-              const role = state.roleAssignments.get(socket.oderId!) as Role;
-              const team = state.teamAssignments.get(socket.oderId!) as Team;
-              
-              socket.emit('game:roleReveal', {
-                role,
-                team,
-                teammates: team === Team.MAFIA ? getMafiaTeammates(state, socket.oderId!) : undefined
-              });
-            }
-          }
-        } else {
-          // Notify others of new player
-          socket.to(room.code).emit('room:playerJoined', {
-            odId: player!.odId,
-            oderId: player!.oderId,
-            username: player!.username,
-            avatar: player!.avatar,
-            status: player!.status as PlayerStatus,
-            isHost: player!.isHost,
-            isConnected: true
-          });
+      return room;
+    }
+    function notifyRoom(room: IRoom) { io.to(room.code).emit('room:updated', roomManager.toPublicRoom(room)); }
+    function fail(message: string, code: string) { socket.emit('error', { message, code }); }
+    function requireLobbyExit(code?: string) {
+      if (socket.currentRoom && socket.currentRoom !== code) throw new Error('Leave your current table first');
+    }
+    async function join(code: string) {
+      code = String(code ?? '').trim().toUpperCase();
+      requireLobbyExit(code);
+      const previous = roomManager.getRoom(code)?.players.find(p => p.oderId === socket.oderId)?.socketId;
+      const { room, isReconnect } = await roomManager.joinRoom(code, socket.oderId, socket.username, socket.id, socket.sessionKey);
+      if (isReconnect && previous && previous !== socket.id) {
+        const replaced = io.sockets.sockets.get(previous) as SeatSocket | undefined;
+        if (replaced) {
+          replaced.leave(code);
+          replaced.currentRoom = undefined;
+          replaced.emit('room:error', { code: 'SEAT_MOVED', message: 'Your seat is open in another connection.' });
         }
-
-        // Send chat history
-        const history = chatService.getHistory(room.code);
-        history.forEach(msg => socket.emit('day:chat', msg));
-
-      } catch (error: any) {
-        logger.error('Error joining room:', error);
-        callback({ success: false, error: error.message });
       }
-    });
-
-    /**
-     * Leave current room
-     */
-    socket.on('room:leave', async (roomId) => {
+      socket.currentRoom = code;
+      await socket.join(code);
+      return { room, isReconnect };
+    }
+    socket.on('room:list', async cb => cb({ success: true, rooms: await roomManager.getPublicRooms() }));
+    socket.on('room:create', async (payload, cb) => {
       try {
-        const roomCode = roomId || socket.currentRoom;
-        if (!roomCode) return;
-
-        const room = roomManager.getRoom(roomCode);
-        const gameEngine = roomManager.getGameEngine(roomCode);
-        const leavingPlayer = room?.players.find(p => p.oderId === socket.oderId);
-
-        await roomManager.leaveRoom(roomCode, socket.oderId!);
-        
-        socket.leave(roomCode);
-        socket.to(roomCode).emit('room:playerLeft', socket.oderId!);
-
-        // If game is in progress, check win conditions
-        if (gameEngine && leavingPlayer) {
-          const winner = await gameEngine.handlePlayerLeave(socket.oderId!);
-          
-          if (winner) {
-            // Game ended due to player leaving
-            const msg = chatService.createSystemMessage(
-              roomCode,
-              `${leavingPlayer.username} has left the game. Checking win conditions...`
-            );
-            io.to(roomCode).emit('day:chat', msg);
-          } else {
-            // Just notify about the leave
-            const msg = chatService.createSystemMessage(
-              roomCode,
-              `${leavingPlayer.username} has left the game.`
-            );
-            io.to(roomCode).emit('day:chat', msg);
-          }
+        requireLobbyExit();
+        const room = await roomManager.createRoom(socket.oderId, socket.username, socket.id, String(payload.name ?? '').slice(0, 80),
+          payload.visibility, payload.settings, socket.sessionKey);
+        socket.currentRoom = room.code;
+        await socket.join(room.code);
+        cb({ success: true, room: roomManager.toPublicRoom(room) });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
+    socket.on('room:join', async ({ roomCode }, cb) => {
+      try {
+        const { room, isReconnect } = await join(roomCode);
+        cb({ success: true, room: roomManager.toPublicRoom(room) });
+        if (isReconnect) socket.to(room.code).emit('player:reconnected', socket.oderId);
+        else {
+          const player = room.players.find(p => p.oderId === socket.oderId);
+          socket.to(room.code).emit('room:playerJoined', roomManager.toPublicPlayer(player, room));
         }
-        
+        notifyRoom(room);
+        restoreSeat(socket, room);
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
+    socket.on('player:reconnect', async ({ roomId }) => {
+      try {
+        if (!roomManager.getRoom(roomId)?.players.some(p => p.oderId === socket.oderId)) throw new Error('Seat no longer available');
+        const { room } = await join(roomId);
+        notifyRoom(room);
+        restoreSeat(socket, room);
+      } catch (err: any) { fail(err.message, 'RECONNECT_FAILED'); }
+    });
+    socket.on('room:leave', async code => {
+      try {
+        const room = member(code);
+        await socket.leave(code);
         socket.currentRoom = undefined;
-      } catch (error: any) {
-        logger.error('Error leaving room:', error);
-      }
+        await roomManager.leaveRoom(code, socket.oderId);
+        if (roomManager.getRoom(code)) {
+          if (!room.gameId) io.to(code).emit('room:playerLeft', socket.oderId);
+          notifyRoom(room);
+        }
+      } catch (err: any) { fail(err.message, 'LEAVE_FAILED'); }
     });
-
-    /**
-     * Kick a player (host only)
-     */
     socket.on('room:kick', async ({ roomId, targetId }) => {
       try {
-        await roomManager.kickPlayer(roomId, socket.oderId!, targetId);
-        
-        io.to(roomId).emit('room:playerKicked', targetId);
-        
-        // Notify the kicked player
-        const room = roomManager.getRoom(roomId);
-        if (room) {
-          // Find socket of kicked player and force them to leave
-          const kickedPlayer = room.players.find(p => p.oderId === targetId);
-          if (kickedPlayer) {
-            io.sockets.sockets.forEach((s: any) => {
-              if (s.oderId === targetId) {
-                s.leave(roomId);
-                s.emit('room:error', { message: 'You have been kicked from the room', code: 'KICKED' });
-              }
-            });
-          }
-        }
-      } catch (error: any) {
-        socket.emit('error', { message: error.message, code: 'KICK_FAILED' });
-      }
-    });
-
-    /**
-     * Update room settings (host only)
-     */
-    socket.on('room:updateSettings', async ({ roomId, settings }) => {
-      try {
-        const room = await roomManager.updateSettings(roomId, socket.oderId!, settings);
-        const publicRoom = roomManager.toPublicRoom(room);
-        
-        io.to(roomId).emit('room:updated', publicRoom);
-      } catch (error: any) {
-        socket.emit('error', { message: error.message, code: 'SETTINGS_UPDATE_FAILED' });
-      }
-    });
-
-    /**
-     * Update room visibility (host only)
-     */
-    socket.on('room:updateVisibility', async ({ roomId, visibility }, callback) => {
-      try {
-        const room = await roomManager.updateVisibility(roomId, socket.oderId!, visibility);
-        const publicRoom = roomManager.toPublicRoom(room);
-        io.to(roomId).emit('room:updated', publicRoom);
-        callback?.({ success: true });
-      } catch (error: any) {
-        socket.emit('error', { message: error.message, code: 'VISIBILITY_UPDATE_FAILED' });
-        callback?.({ success: false, error: error.message });
-      }
-    });
-
-    // ==========================================
-    // GAME EVENTS
-    // ==========================================
-
-    /**
-     * Start the game (host only)
-     */
-    socket.on('game:start', async (roomId, callback) => {
-      try {
-        const gameEngine = await roomManager.startGame(roomId, socket.oderId!);
-        const room = roomManager.getRoom(roomId)!;
-        const gameState = gameEngine.getState()!;
-
-        // Setup game event listeners
-        setupGameEventListeners(io, roomId, gameEngine);
-
-        // Notify all players
-        io.to(roomId).emit('game:started', {
-          phase: gameState.phase as GamePhase,
-          dayNumber: gameState.dayNumber,
-          currentTimer: gameState.currentTimer,
-          alivePlayers: gameState.alivePlayers,
-          deadPlayers: []
-        });
-
-        // Send individual role reveals
-        room.players.forEach(player => {
-          const role = gameState.roleAssignments.get(player.oderId) as Role;
-          const team = gameState.teamAssignments.get(player.oderId) as Team;
-          
-          // Find player's socket
-          io.sockets.sockets.forEach((s: any) => {
-            if (s.oderId === player.oderId) {
-              s.emit('game:roleReveal', {
-                role,
-                team,
-                teammates: team === Team.MAFIA ? getMafiaTeammates(gameState, player.oderId) : undefined
-              });
-            }
-          });
-        });
-
-        // Start the game
-        await gameEngine.startGame();
-
-        callback({ success: true });
-      } catch (error: any) {
-        logger.error('Error starting game:', error);
-        callback({ success: false, error: error.message });
-      }
-    });
-
-    /**
-     * Night action (role-specific)
-     */
-    socket.on('night:action', async ({ roomId, targetId }) => {
-      try {
-        const gameEngine = roomManager.getGameEngine(roomId);
-        if (!gameEngine) return;
-
-        const gameState = gameEngine.getState();
-        if (!gameState) return;
-
-        const playerRole = gameState.roleAssignments.get(socket.oderId!) as Role;
-        const currentPhase = gameState.phase as GamePhase;
-
-        // Determine action type based on role and phase
-        let actionType: ActionType;
-        
-        switch (currentPhase) {
-          case GamePhase.MAFIA_ACTION:
-            if (playerRole !== Role.MAFIA && playerRole !== Role.DON_MAFIA && 
-                playerRole !== Role.GODFATHER && playerRole !== Role.MAFIOSO) return;
-            actionType = ActionType.MAFIA_KILL;
-            break;
-          case GamePhase.DON_ACTION:
-            if (playerRole !== Role.DON_MAFIA) return;
-            actionType = ActionType.DON_INVESTIGATE;
-            break;
-          case GamePhase.DETECTIVE_ACTION:
-            if (playerRole !== Role.DETECTIVE && playerRole !== Role.DEPUTY_DETECTIVE) return;
-            actionType = ActionType.DETECTIVE_INVESTIGATE;
-            break;
-          case GamePhase.DOCTOR_ACTION:
-            if (playerRole !== Role.DOCTOR && playerRole !== Role.NURSE) return;
-            actionType = ActionType.DOCTOR_SAVE;
-            break;
-          case GamePhase.VIGILANTE_ACTION:
-            if (playerRole !== Role.VIGILANTE) return;
-            actionType = ActionType.VIGILANTE_KILL;
-            break;
-          default:
-            return;
-        }
-
-        const success = await gameEngine.processNightAction(
-          socket.oderId!,
-          targetId!,
-          actionType
-        );
-
-        if (success) {
-          socket.emit('night:actionConfirmed', { actionType });
-
-          // Send investigation results
-          if (actionType === ActionType.DETECTIVE_INVESTIGATE) {
-            const result = gameState.nightActions.detectiveResult;
-            socket.emit('night:detectiveResult', {
-              targetId: targetId!,
-              isGuilty: result || false
-            });
-          } else if (actionType === ActionType.DON_INVESTIGATE) {
-            const result = gameState.nightActions.donResult;
-            socket.emit('night:donResult', {
-              targetId: targetId!,
-              isDetective: result || false
-            });
-          }
-
-          // Update mafia vote display for mafia members
-          if (actionType === ActionType.MAFIA_KILL) {
-            const mafiaVotes: Record<string, string> = {};
-            gameState.nightActions.mafiaVotes.forEach((target: string, voter: string) => {
-              mafiaVotes[voter] = target;
-            });
-            
-            // Send to all mafia
-            io.sockets.sockets.forEach((s: any) => {
-              if (s.currentRoom === roomId) {
-                const sRole = gameState.roleAssignments.get(s.oderId) as Role;
-                if (sRole === Role.MAFIA || sRole === Role.DON_MAFIA || 
-                    sRole === Role.GODFATHER || sRole === Role.MAFIOSO) {
-                  s.emit('mafia:voteUpdate', mafiaVotes);
-                }
-              }
-            });
-          }
-        }
-      } catch (error: any) {
-        logger.error('Error processing night action:', error);
-        socket.emit('error', { message: 'Action failed', code: 'ACTION_FAILED' });
-      }
-    });
-
-    /**
-     * Mafia night chat
-     */
-    socket.on('mafia:chat', ({ roomId, content }) => {
-      const gameEngine = roomManager.getGameEngine(roomId);
-      if (!gameEngine) return;
-
-      const gameState = gameEngine.getState();
-      if (!gameState) return;
-
-      const playerRole = gameState.roleAssignments.get(socket.oderId!) as Role;
-      const playerStatus = gameState.alivePlayers.includes(socket.oderId!) 
-        ? PlayerStatus.ALIVE 
-        : PlayerStatus.DEAD;
-
-      // Only alive mafia can chat during night
-      if (playerRole !== Role.MAFIA && playerRole !== Role.DON_MAFIA && 
-          playerRole !== Role.GODFATHER && playerRole !== Role.MAFIOSO) return;
-      if (playerStatus !== PlayerStatus.ALIVE) return;
-
-      const currentPhase = gameState.phase as GamePhase;
-      if (currentPhase !== GamePhase.MAFIA_ACTION && 
-          currentPhase !== GamePhase.NIGHT) return;
-
-      const message = chatService.processMessage(
-        roomId,
-        socket.oderId!,
-        socket.username!,
-        content,
-        'mafia'
-      );
-
-      if (message) {
-        // Send only to mafia members
-        io.sockets.sockets.forEach((s: any) => {
-          if (s.currentRoom === roomId) {
-            const sRole = gameState.roleAssignments.get(s.oderId) as Role;
-            if (sRole === Role.MAFIA || sRole === Role.DON_MAFIA || 
-                sRole === Role.GODFATHER || sRole === Role.MAFIOSO) {
-              s.emit('mafia:chat', message);
-            }
-          }
-        });
-      }
-    });
-
-    /**
-     * Day chat
-     */
-    socket.on('day:chat', ({ roomId, content }) => {
-      const gameEngine = roomManager.getGameEngine(roomId);
-      const room = roomManager.getRoom(roomId);
-      
-      if (!room) return;
-
-      // Check if game is active
-      if (gameEngine) {
-        const gameState = gameEngine.getState();
-        if (!gameState) return;
-
-        const currentPhase = gameState.phase as GamePhase;
-        
-        // Only allow chat during day phases
-        if (currentPhase !== GamePhase.DAY_DISCUSSION && 
-            currentPhase !== GamePhase.VOTING &&
-            currentPhase !== GamePhase.LOBBY) {
-          return;
-        }
-
-        // Dead players cannot chat
-        if (gameState.deadPlayers.includes(socket.oderId!)) {
-          return;
-        }
-      }
-
-      const message = chatService.processMessage(
-        roomId,
-        socket.oderId!,
-        socket.username!,
-        content,
-        'player'
-      );
-
-      if (message) {
-        io.to(roomId).emit('day:chat', message);
-      }
-    });
-
-    /**
-     * Request a removal vote
-     */
-    socket.on('vote:requestRemoval', async ({ roomId, targetId }) => {
-      try {
-        const room = roomManager.getRoom(roomId);
-        if (!room) return;
-
-        const gameEngine = roomManager.getGameEngine(roomId);
-        const gameState = gameEngine?.getState();
-        
-        const requester = room.players.find(p => p.oderId === socket.oderId);
+        const room = member(roomId);
         const target = room.players.find(p => p.oderId === targetId);
-        
-        if (!requester || !target) return;
-        
-        // Can't request removal during night
-        if (gameState) {
-          const currentPhase = gameState.phase as GamePhase;
-          const isNightPhase = [
-            GamePhase.NIGHT,
-            GamePhase.MAFIA_ACTION,
-            GamePhase.DETECTIVE_ACTION,
-            GamePhase.DOCTOR_ACTION,
-            GamePhase.DON_ACTION,
-            GamePhase.VIGILANTE_ACTION
-          ].includes(currentPhase);
-          
-          if (isNightPhase) {
-            socket.emit('error', { message: 'Cannot request removal during night', code: 'INVALID_PHASE' });
-            return;
-          }
+        await roomManager.kickPlayer(roomId, socket.oderId, targetId);
+        io.to(roomId).emit('room:playerKicked', targetId);
+        const other = io.sockets.sockets.get(target?.socketId) as SeatSocket | undefined;
+        if (other) {
+          other.currentRoom = undefined;
+          await other.leave(roomId);
+          other.emit('room:error', { message: 'The host removed you from the table.', code: 'KICKED' });
         }
-        
-        // Broadcast the removal request to all players
-        const msg = chatService.createSystemMessage(
-          roomId,
-          `${requester.username} has requested a vote to remove ${target.username}. Use the voting phase to decide.`
-        );
-        io.to(roomId).emit('day:chat', msg);
-        
-        // If game is in progress and it's day discussion, start an immediate vote
-        if (gameState && gameState.phase === GamePhase.DAY_DISCUSSION && gameEngine) {
-          const voteMsg = chatService.createSystemMessage(
-            roomId,
-            `Operator: A removal vote has been called for ${target.username}. Transitioning to voting phase...`
-          );
-          io.to(roomId).emit('day:chat', voteMsg);
-          
-          // Transition to voting phase
-          setTimeout(async () => {
-            try {
-              await gameEngine.forceTransitionToVoting();
-            } catch (e) {
-              logger.error('Error transitioning to voting:', e);
-            }
-          }, 2000);
-        }
-      } catch (error: any) {
-        logger.error('Error processing removal request:', error);
-        socket.emit('error', { message: 'Removal request failed', code: 'REMOVAL_FAILED' });
-      }
+        notifyRoom(room);
+      } catch (err: any) { fail(err.message, 'KICK_FAILED'); }
     });
-
-    /**
-     * Cast a vote
-     */
-    socket.on('vote:cast', async ({ roomId, targetId }) => {
+    socket.on('room:addBots', async (code, cb) => {
       try {
-        const gameEngine = roomManager.getGameEngine(roomId);
-        if (!gameEngine) return;
-
-        const gameState = gameEngine.getState();
-        if (!gameState) return;
-
-        // Validate phase
-        if (gameState.phase !== GamePhase.VOTING) {
-          socket.emit('error', { message: 'Not in voting phase', code: 'INVALID_PHASE' });
-          return;
-        }
-
-        const success = await gameEngine.processVote(socket.oderId!, targetId);
-
-        if (success) {
-          gameLogger.actionPerformed(roomId, socket.oderId!, 'VOTE', targetId);
-        }
-      } catch (error: any) {
-        logger.error('Error processing vote:', error);
-        socket.emit('error', { message: 'Vote failed', code: 'VOTE_FAILED' });
-      }
+        member(code);
+        const room = await roomManager.addBots(code, socket.oderId);
+        notifyRoom(room);
+        cb({ success: true, room: roomManager.toPublicRoom(room) });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
     });
-
-    /**
-     * Handle reconnection
-     */
-    socket.on('player:reconnect', async ({ roomId, oderId }) => {
+    socket.on('room:updateSettings', async ({ roomId, settings }, cb) => {
       try {
-        socket.oderId = oderId;
-        const result = await roomManager.joinRoom(roomId, oderId, socket.username!, socket.id);
-        
-        if (result.isReconnect) {
-          socket.currentRoom = roomId;
-          socket.join(roomId);
-          
-          const room = result.room;
-          const player = room.players.find(p => p.oderId === oderId);
-          socket.username = player?.username || socket.username;
-          
-          // Send current state
-          const gameEngine = roomManager.getGameEngine(roomId);
-          if (gameEngine) {
-            const state = gameEngine.getState();
-            if (state) {
-              const role = state.roleAssignments.get(oderId) as Role;
-              const team = state.teamAssignments.get(oderId) as Team;
-              
-              socket.emit('game:roleReveal', {
-                role,
-                team,
-                teammates: team === Team.MAFIA ? getMafiaTeammates(state, oderId) : undefined
-              });
-
-              socket.emit('game:stateUpdate', {
-                phase: state.phase as GamePhase,
-                dayNumber: state.dayNumber,
-                currentTimer: state.currentTimer,
-                alivePlayers: state.alivePlayers,
-                deadPlayers: state.deadPlayers.map((id: string) => {
-                  const p = room.players.find(pl => pl.oderId === id);
-                  return {
-                    odId: p?.odId || '',
-                    oderId: id,
-                    username: p?.username || '',
-                    status: PlayerStatus.DEAD,
-                    isHost: p?.isHost || false,
-                    isConnected: p?.isConnected || false,
-                    role: state.roleAssignments.get(id) as Role
-                  };
-                })
-              });
-            }
-          }
-
-          socket.to(roomId).emit('player:reconnected', oderId);
+        member(roomId);
+        notifyRoom(await roomManager.updateSettings(roomId, socket.oderId, settings));
+        cb?.({ success: true });
+      } catch (err: any) { cb?.({ success: false, error: err.message }); fail(err.message, 'SETTINGS_UPDATE_FAILED'); }
+    });
+    socket.on('room:updateVisibility', async ({ roomId, visibility }, cb) => {
+      try {
+        member(roomId);
+        notifyRoom(await roomManager.updateVisibility(roomId, socket.oderId, visibility));
+        cb?.({ success: true });
+      } catch (err: any) { cb?.({ success: false, error: err.message }); fail(err.message, 'VISIBILITY_UPDATE_FAILED'); }
+    });
+    socket.on('room:rematch', (code, cb) => {
+      try {
+        member(code);
+        const room = roomManager.toPublicRoom(roomManager.rematch(code, socket.oderId));
+        io.to(code).emit('room:lobby', room);
+        cb({ success: true, room });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
+    socket.on('game:start', async (code, cb) => {
+      try {
+        const room = member(code);
+        const game = await roomManager.startGame(code, socket.oderId);
+        setupGameEvents(io, room, game);
+        notifyRoom(room);
+        io.to(code).emit('game:started', publicState(game, room));
+        for (const player of room.players) {
+          const peer = io.sockets.sockets.get(player.socketId) as SeatSocket | undefined;
+          if (peer) sendRole(peer, game);
         }
-      } catch (error: any) {
-        logger.error('Error during reconnection:', error);
-      }
+        game.startGame();
+        cb({ success: true });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
+    socket.on('night:action', ({ roomId, targetId }) => {
+      try {
+        member(roomId);
+        const game = roomManager.getGameEngine(roomId);
+        const phase = game?.getState()?.phase;
+        const prompt = game?.getActionPrompt(socket.oderId);
+        if (!targetId || !game || !prompt || !game.processNightAction(socket.oderId, targetId, prompt.action, () => {
+          socket.emit('night:actionConfirmed', { actionType: prompt.action, phase });
+          if (prompt.action === ActionType.DETECTIVE_INVESTIGATE || prompt.action === ActionType.DON_INVESTIGATE) sendInvestigation(socket, game);
+        })) fail('That action is no longer available.', 'ACTION_FAILED');
+      } catch (err: any) { fail(err.message, 'ACTION_FAILED'); }
+    });
+    function chat(roomId: string, content: string, mafia: boolean) {
+      const room = member(roomId);
+      const state = roomManager.getGameEngine(roomId)?.getState();
+      if (typeof content !== 'string' || !content.trim()) return;
+      if (state && !state.alivePlayers.includes(socket.oderId)) return;
+      if (mafia) {
+        if (!state || ![GamePhase.NIGHT, GamePhase.MAFIA_ACTION].includes(state.phase) || state.teamAssignments.get(socket.oderId) !== Team.MAFIA) return;
+      } else if (state && ![GamePhase.DAY_DISCUSSION, GamePhase.VOTING].includes(state.phase)) return;
+      const sender = room.players.find(player => player.oderId === socket.oderId)!;
+      const msg = chatService.processMessage(roomId, socket.oderId, sender.username, content, mafia ? 'mafia' : 'player');
+      if (!msg) return;
+      if (!mafia) io.to(roomId).emit('day:chat', msg);
+      else for (const p of room.players.filter(p => p.team === Team.MAFIA && p.status === PlayerStatus.ALIVE)) io.to(p.socketId).emit('mafia:chat', msg);
+    }
+    socket.on('mafia:chat', ({ roomId, content }) => { try { chat(roomId, content, true); } catch (err: any) { fail(err.message, 'CHAT_FAILED'); } });
+    socket.on('day:chat', ({ roomId, content }) => { try { chat(roomId, content, false); } catch (err: any) { fail(err.message, 'CHAT_FAILED'); } });
+    socket.on('vote:cast', ({ roomId, targetId }) => {
+      try {
+        member(roomId);
+        if (!roomManager.getGameEngine(roomId)?.processVote(socket.oderId, targetId)) fail('This ballot is no longer available.', 'VOTE_FAILED');
+      } catch (err: any) { fail(err.message, 'VOTE_FAILED'); }
+    });
+    socket.on('vote:requestRemoval', ({ roomId, targetId }) => {
+      try {
+        const room = member(roomId);
+        const game = roomManager.getGameEngine(roomId);
+        const state = game?.getState();
+        if (!game || !state || state.phase !== GamePhase.DAY_DISCUSSION || state.winner ||
+            !state.alivePlayers.includes(socket.oderId) || !state.alivePlayers.includes(targetId)) throw new Error('Only living players may call a vote during discussion.');
+        const target = room.players.find(p => p.oderId === targetId);
+        const caller = room.players.find(player => player.oderId === socket.oderId)!;
+        io.to(roomId).emit('day:chat', chatService.createSystemMessage(roomId, caller.username + ' called a vote on ' + target.username + '.'));
+        game.forceTransitionToVoting();
+      } catch (err: any) { fail(err.message, 'REMOVAL_FAILED'); }
     });
 
-    // ==========================================
-    // DISCONNECT HANDLING
-    // ==========================================
-
+    socket.on('matchmaking:join', (payload, cb) => {
+      try {
+        requireLobbyExit();
+        const result = matchmakingService.joinQueue({
+          oderId: socket.oderId, username: socket.username, socketId: socket.id, sessionKey: socket.sessionKey,
+          mode: payload.type === 'quick' ? 'QUICK_PLAY' : 'PUBLIC', isGuest: payload.type === 'guest',
+          joinedAt: new Date(), friendIds: payload.friendIds
+        });
+        cb({ ...result, queueId: socket.oderId });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
+    socket.on('matchmaking:leave', (cb) => { matchmakingService.leaveQueue(socket.oderId); cb?.({ success: true }); });
+    socket.on('matchmaking:status', (cb) => cb({ inQueue: matchmakingService.isInAnyQueue(socket.oderId), position: matchmakingService.getQueuePosition(socket.oderId) }));
+    socket.on('matchmaking:createPrivate', async (payload, cb) => {
+      try {
+        requireLobbyExit();
+        const roomCode = await matchmakingService.createFriendsOnlyRoom(socket.oderId, socket.username, socket.id,
+          payload.invitedFriends, undefined, socket.sessionKey);
+        socket.currentRoom = roomCode;
+        await socket.join(roomCode);
+        cb({ success: true, roomCode });
+      } catch (err: any) { cb({ success: false, error: err.message }); }
+    });
     socket.on('disconnect', async () => {
-      logger.info(`Socket disconnected: ${socket.id}`);
-
-      if (socket.currentRoom) {
-        const result = await roomManager.handleDisconnect(socket.id);
-        
-        if (result) {
-          io.to(result.roomCode).emit('player:disconnected', result.oderId);
+      matchmakingService.leaveQueue(socket.oderId);
+      const result = await roomManager.handleDisconnect(socket.id);
+      if (result) {
+        const room = roomManager.getRoom(result.roomCode);
+        if (room) {
+          io.to(room.code).emit('player:disconnected', result.oderId);
+          notifyRoom(room);
+          setTimeout(async () => {
+            const updated = await roomManager.releaseDisconnectedLobbySeat(room.code, socket.id);
+            if (updated) notifyRoom(updated);
+          }, 60_000).unref();
         }
       }
     });
   });
-}
-
-/**
- * Setup event listeners for game engine events
- */
-function setupGameEventListeners(
-  io: Server<ClientToServerEvents, ServerToClientEvents>,
-  roomCode: string,
-  gameEngine: GameStateMachine
-): void {
-  const room = roomManager.getRoom(roomCode);
-  if (!room) return;
-
-  // Remove any existing listeners to prevent duplicates
-  gameEngine.removeAllListeners();
-
-  // Phase change
-  gameEngine.on('phase:change', (phase: GamePhase, data: any) => {
-    io.to(roomCode).emit('game:phaseChange', {
-      phase,
-      timer: data.timer || 0,
-      dayNumber: data.dayNumber || 0
-    });
-
-    // Send system message for phase change
-    const phaseMessages: Record<GamePhase, string> = {
-      [GamePhase.LOBBY]: 'Waiting for players...',
-      [GamePhase.ROLE_REVEAL]: 'Roles have been assigned. Check your role!',
-      [GamePhase.NIGHT]: 'Night falls on the town...',
-      [GamePhase.DAY]: 'Dawn breaks over the town...',
-      [GamePhase.MAFIA_ACTION]: 'The Mafia awakens to choose their victim.',
-      [GamePhase.DON_ACTION]: 'The Don investigates...',
-      [GamePhase.MAFIA_HEALER_ACTION]: 'The Mafia Healer protects their ally...',
-      [GamePhase.SILENCER_ACTION]: 'The Silencer chooses their target...',
-      [GamePhase.DETECTIVE_ACTION]: 'The Detective investigates a suspect.',
-      [GamePhase.DOCTOR_ACTION]: 'The Doctor prepares to save a life.',
-      [GamePhase.BODYGUARD_ACTION]: 'The Bodyguard stands watch...',
-      [GamePhase.JAILOR_ACTION]: 'The Jailor locks someone away...',
-      [GamePhase.VIGILANTE_ACTION]: 'The Vigilante takes aim...',
-      [GamePhase.SPY_ACTION]: 'The Spy gathers intelligence...',
-      [GamePhase.SERIAL_KILLER_ACTION]: 'The Serial Killer stalks...',
-      [GamePhase.CULT_LEADER_ACTION]: 'The Cult Leader seeks converts...',
-      [GamePhase.ARSONIST_ACTION]: 'The Arsonist spreads gasoline...',
-      [GamePhase.DAY_DISCUSSION]: 'The sun rises. Discuss among yourselves.',
-      [GamePhase.VOTING]: 'Time to vote! Choose who to eliminate.',
-      [GamePhase.RESOLUTION]: 'The votes have been counted...',
-      [GamePhase.GAME_OVER]: 'Game Over!',
-      [GamePhase.DON_INVESTIGATE]: 'The Don investigates...' // Legacy
-    };
-
-    if (phaseMessages[phase]) {
-      const msg = chatService.createSystemMessage(roomCode, phaseMessages[phase]);
-      io.to(roomCode).emit('day:chat', msg);
+  matchmakingService.on('match:created', (match: MatchResult) => {
+    for (const player of match.players) {
+      io.to(player.socketId).emit('matchmaking:found' as any, {
+        roomCode: match.roomCode, players: match.players.map(p => ({ oderId: p.oderId, username: p.username }))
+      });
     }
   });
-
-  // Timer tick
-  gameEngine.on('timer:tick', (remaining: number, phase: GamePhase) => {
-    io.to(roomCode).emit('timer:update', { remaining, phase });
-  });
-
-  // Role-specific timer
-  gameEngine.on('timer:roleSpecific', (remaining: number, role: Role) => {
-    const gameState = gameEngine.getState();
-    if (!gameState) return;
-
-    // Send to players with this role
-    io.sockets.sockets.forEach((s: any) => {
-      if (s.currentRoom === roomCode) {
-        const sRole = gameState.roleAssignments.get(s.oderId) as Role;
-        if (sRole === role || 
-            (role === Role.MAFIA && (sRole === Role.MAFIA || sRole === Role.DON_MAFIA || 
-              sRole === Role.GODFATHER || sRole === Role.MAFIOSO))) {
-          s.emit('timer:roleSpecific', { remaining, forRole: role });
-        }
-      }
-    });
-  });
-
-  // Night action required
-  gameEngine.on('action:required', (role: Role, timer: number, validTargets: string[]) => {
-    const gameState = gameEngine.getState();
-    if (!gameState) {
-      console.log('[Handlers] action:required - No game state!');
-      return;
-    }
-
-    console.log('[Handlers] action:required for role:', role, 'timer:', timer, 'targets:', validTargets);
-    console.log('[Handlers] roleAssignments:', Array.from(gameState.roleAssignments.entries()));
-
-    // Send to players with this role
-    let matchedCount = 0;
-    io.sockets.sockets.forEach((s: any) => {
-      if (s.currentRoom === roomCode) {
-        const sRole = gameState.roleAssignments.get(s.oderId) as Role;
-        console.log('[Handlers] Checking socket', s.oderId, 'has role:', sRole);
-        if (sRole === role || 
-            (role === Role.MAFIA && (sRole === Role.MAFIA || sRole === Role.DON_MAFIA || 
-              sRole === Role.GODFATHER || sRole === Role.MAFIOSO))) {
-          console.log('[Handlers] MATCHED! Sending night:actionRequired to socket', s.oderId);
-          s.emit('night:actionRequired', { role, timer, validTargets });
-          matchedCount++;
-        }
-      }
-    });
-    console.log('[Handlers] Total matched sockets:', matchedCount);
-  });
-
-  // Night result
-  gameEngine.on('night:result', (result: any) => {
-    let message = 'The sun rises.';
-    
-    if (result.killedPlayerId) {
-      const player = room.players.find(p => p.oderId === result.killedPlayerId);
-      message = `The sun rises. ${player?.username || 'Someone'} was found dead.`;
-    } else if (result.wasSaved) {
-      message = 'The sun rises. Someone was attacked but survived the night!';
-    } else {
-      message = 'The sun rises. It was a peaceful night.';
-    }
-
-    const msg = chatService.createSystemMessage(roomCode, message);
-    io.to(roomCode).emit('day:chat', msg);
-    io.to(roomCode).emit('night:result', result);
-  });
-
-  // Player eliminated
-  gameEngine.on('player:eliminated', (playerId: string, role: Role, reason: 'vote' | 'kill') => {
-    const player = room.players.find(p => p.oderId === playerId);
-    
-    io.to(roomCode).emit('player:eliminated', {
-      playerId,
-      role,
-      reason
-    });
-
-    const reasonText = reason === 'vote' ? 'has been eliminated by vote' : 'was killed';
-    const msg = chatService.createSystemMessage(
-      roomCode,
-      `${player?.username || 'A player'} ${reasonText}. They were a ${role}.`
-    );
-    io.to(roomCode).emit('day:chat', msg);
-  });
-
-  // Vote update
-  gameEngine.on('vote:update', (votes: Record<string, number>) => {
-    const gameState = gameEngine.getState();
-    if (!gameState) return;
-
-    const hasVoted: string[] = [];
-    gameState.votes.forEach((_: string, oderId: string) => hasVoted.push(oderId));
-
-    io.to(roomCode).emit('vote:update', {
-      votes,
-      hasVoted
-    });
-  });
-
-  // Game end
-  gameEngine.on('game:end', (winner: WinCondition, winningTeam: Team, winningPlayers: string[]) => {
-    const gameState = gameEngine.getState();
-    
-    const winnerPlayers: IPlayerPublic[] = winningPlayers.map(id => {
-      const player = room.players.find(p => p.oderId === id);
-      return {
-        odId: player?.odId || '',
-        oderId: id,
-        username: player?.username || '',
-        status: gameState?.alivePlayers.includes(id) ? PlayerStatus.ALIVE : PlayerStatus.DEAD,
-        isHost: player?.isHost || false,
-        isConnected: player?.isConnected || false,
-        role: gameState?.roleAssignments.get(id) as Role
-      };
-    });
-
-    io.to(roomCode).emit('game:end', {
-      winner,
-      winningTeam,
-      winningPlayers: winnerPlayers
-    });
-
-    const winnerText = winner === WinCondition.MAFIA_WINS 
-      ? 'The Mafia has taken over the town!' 
-      : winner === WinCondition.TOWN_WINS 
-        ? 'The Town has eliminated all Mafia members!'
-        : 'The Jester wins by fooling everyone!';
-
-    const msg = chatService.createSystemMessage(roomCode, winnerText);
-    io.to(roomCode).emit('day:chat', msg);
-  });
-}
-
-/**
- * Get mafia teammates for a player
- */
-function getMafiaTeammates(gameState: any, oderId: string): string[] {
-  const teammates: string[] = [];
-  
-  gameState.teamAssignments.forEach((team: Team, odId: string) => {
-    if (team === Team.MAFIA && odId !== oderId) {
-      teammates.push(odId);
-    }
-  });
-
-  return teammates;
+  matchmakingService.on('queue:position', ({ socketId, position }) => io.to(socketId).emit('matchmaking:position' as any, position));
 }

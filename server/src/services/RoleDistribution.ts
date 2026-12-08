@@ -28,6 +28,7 @@ export interface RoleConfig {
   enableNeutralRoles: boolean;
   enableChaosRoles: boolean;
   enableGodfather: boolean;
+  enableDonMafia?: boolean;
   enableJester: boolean;
   enableVigilante: boolean;
   enableDoctor: boolean;
@@ -332,25 +333,15 @@ export class RoleDistributionService {
     // ============================================================
     // NEUTRAL ROLES (Optional, only when players >= 13, max 2)
     // ============================================================
-    if (config.enableNeutralRoles && playerCount >= 13) {
-      const neutralCount = Math.min(2, Math.floor(playerCount / 20));
-      
-      if (neutralCount >= 1 && config.enableJester) {
-        distribution[Role.JESTER] = 1;
-      }
-      if (neutralCount >= 2) {
-        distribution[Role.SERIAL_KILLER] = 1;
-      }
+    if ((config.enableNeutralRoles || config.enableJester) && playerCount >= 13) {
+      distribution[Role.JESTER] = 1;
     }
-    
-    // ============================================================
-    // GODFATHER (replaces one regular Mafia if enabled and >= 2 mafia)
-    // ============================================================
-    if (config.enableGodfather && mafiaCount >= 2) {
-      distribution[Role.GODFATHER] = 1;
+
+    if (mafiaCount >= 2 && (config.enableGodfather || config.enableDonMafia)) {
+      distribution[config.enableGodfather ? Role.GODFATHER : Role.DON_MAFIA] = 1;
       distribution[Role.MAFIA] = mafiaCount - 1;
     }
-    
+
     // ============================================================
     // VILLAGERS = remaining players
     // ============================================================

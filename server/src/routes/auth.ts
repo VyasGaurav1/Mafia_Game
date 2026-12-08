@@ -14,6 +14,14 @@ import logger from '../utils/logger';
 
 const router = Router();
 
+router.use(['/register', '/login', '/google'], (_req, res, next) => {
+  if (User.db.readyState !== 1) {
+    res.status(503).json({ error: 'Account sign-in is temporarily unavailable. You can still play as a guest.' });
+    return;
+  }
+  next();
+});
+
 // Extend Request to include user
 declare global {
   namespace Express {

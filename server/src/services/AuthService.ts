@@ -6,18 +6,20 @@
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { OAuth2Client } from 'google-auth-library';
+import { createHmac } from 'node:crypto';
 import { User, IUserDocument } from '../models/UserModel';
 import logger from '../utils/logger';
 
 // JWT configuration
 const JWT_SECRET = process.env.JWT_SECRET || 'mafia-game-secret-key-change-in-production';
-const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'mafia-refresh-secret-key-change-in-production';
+const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET ||
+  createHmac('sha256', JWT_SECRET).update('mafia:refresh-token').digest('hex');
 const JWT_EXPIRES_IN = '7d';
 const JWT_REFRESH_EXPIRES_IN = '30d';
 
-// Google OAuth client
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
-const googleClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
+// Google OAuth client (Initialized dynamically to ensure env vars are loaded)
+// const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+// const googleClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
 
 export interface AuthTokens {
   accessToken: string;
@@ -203,16 +205,18 @@ class AuthService {
    * Login/Register with Google OAuth
    */
   async googleAuth(input: GoogleAuthInput): Promise<{ user: IUserDocument; tokens: AuthTokens; isNewUser: boolean }> {
-    if (!googleClient) {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) {
       throw new Error('Google authentication is not configured');
     }
 
     const { idToken } = input;
+    const googleClient = new OAuth2Client(clientId);
 
     // Verify Google token
     const ticket = await googleClient.verifyIdToken({
       idToken,
-      audience: GOOGLE_CLIENT_ID
+      audience: clientId
     });
 
     const payload = ticket.getPayload();

@@ -2,7 +2,7 @@
  * Role Distribution Utility
  * Client-side role calculation to match server logic
  * MUST stay in sync with server/src/services/RoleDistribution.ts
- * 
+ *
  * CANONICAL FORMULAS:
  *   mafia     = floor(players / 4)
  *   detective = min(3, max(1, floor(players / 12)))
@@ -19,6 +19,7 @@
 export interface RoleCount {
   mafia: number;
   godfather: number;
+  don: number;
   detective: number;
   deputyDetective: number;
   doctor: number;
@@ -51,7 +52,7 @@ export function calculateRoleDistribution(
   settings: Partial<RoleSettings> = {}
 ): RoleCount {
   const config: RoleSettings = {
-    enableDonMafia: settings.enableDonMafia ?? false,
+    enableDonMafia: settings.enableDonMafia ?? true,
     enableGodfather: settings.enableGodfather ?? false,
     enableJester: settings.enableJester ?? false,
     enableVigilante: settings.enableVigilante ?? false,
@@ -64,6 +65,7 @@ export function calculateRoleDistribution(
   const roles: RoleCount = {
     mafia: 0,
     godfather: 0,
+    don: 0,
     detective: 0,
     deputyDetective: 0,
     doctor: 0,
@@ -102,8 +104,9 @@ export function calculateRoleDistribution(
   const mafiaTotal = Math.floor(playerCount / 4);
 
   // Godfather replaces one regular Mafia if enabled and >= 2 mafia
-  if (config.enableGodfather && mafiaTotal >= 2) {
-    roles.godfather = 1;
+  if ((config.enableGodfather || config.enableDonMafia) && mafiaTotal >= 2) {
+    if (config.enableGodfather) roles.godfather = 1;
+    else roles.don = 1;
     roles.mafia = mafiaTotal - 1;
   } else {
     roles.mafia = mafiaTotal;
@@ -141,23 +144,14 @@ export function calculateRoleDistribution(
   // ============================================================
   // NEUTRAL ROLES (only when players >= 13, max 2)
   // ============================================================
-  if (config.enableNeutralRoles && playerCount >= 13) {
-    const neutralCount = Math.min(2, Math.floor(playerCount / 20));
-
-    if (neutralCount >= 1 && config.enableJester) {
-      roles.jester = 1;
-    }
-    if (neutralCount >= 2) {
-      roles.serialKiller = 1;
-    }
-  }
+  roles.jester = (config.enableNeutralRoles || config.enableJester) && playerCount >= 13 ? 1 : 0;
 
   // ============================================================
   // VILLAGERS = remaining
   // ============================================================
   const totalAssigned =
     roles.mafia +
-    roles.godfather +
+    roles.godfather + roles.don +
     roles.detective +
     roles.deputyDetective +
     roles.doctor +

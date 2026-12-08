@@ -62,7 +62,7 @@ class DatabaseManager {
         this.isConnected = true;
       });
 
-      logger.info(`MongoDB connected: ${mongoUri.replace(/\/\/.*@/, '//***@')}`);
+      logger.info('MongoDB connected');
     } catch (error) {
       logger.error('Failed to connect to MongoDB:', error);
       throw error;

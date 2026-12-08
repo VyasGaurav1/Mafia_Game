@@ -25,6 +25,7 @@ export interface QueueEntry {
   oderId: string;
   username: string;
   socketId: string;
+  sessionKey?: string;
   mode: MatchmakingMode;
   isGuest: boolean;
   matchmakingRating?: number;
@@ -128,6 +129,7 @@ class MatchmakingService extends EventEmitter {
     if (removed) {
       logger.info(`Player left matchmaking queue: ${oderId}`);
       this.emit('queue:left', { oderId });
+      this.notifyQueuePositions();
     }
 
     return removed;
@@ -140,6 +142,13 @@ class MatchmakingService extends EventEmitter {
     return this.quickPlayQueue.has(oderId) || 
            this.publicQueue.has(oderId) || 
            this.guestQueue.has(oderId);
+  }
+
+  private notifyQueuePositions() {
+    for (const queue of [this.quickPlayQueue, this.publicQueue, this.guestQueue]) {
+      let position = 0;
+      for (const entry of queue.values()) this.emit('queue:position', { socketId: entry.socketId, position: ++position });
+    }
   }
 
   /**
@@ -299,7 +308,7 @@ class MatchmakingService extends EventEmitter {
    * Create a guest match
    */
   private async createGuestMatch(players: QueueEntry[], fillWithBots = false): Promise<void> {
-    const botsNeeded = fillWithBots ? Math.max(0, MIN_PLAYERS_TO_START - players.length) : 0;
+    const botsNeeded = fillWithBots ? Math.max(0, 5 - players.length) : 0;
     
     // Create bots
     const bots: IPlayer[] = [];
@@ -322,7 +331,8 @@ class MatchmakingService extends EventEmitter {
         hostEntry.socketId,
         roomName,
         RoomVisibility.PRIVATE,
-        { ...DEFAULT_ROOM_SETTINGS }
+        { ...DEFAULT_ROOM_SETTINGS },
+        hostEntry.sessionKey
       );
 
       // Add other players
@@ -331,11 +341,12 @@ class MatchmakingService extends EventEmitter {
           room.code,
           players[i].oderId,
           players[i].username,
-          players[i].socketId
+          players[i].socketId,
+          players[i].sessionKey
         );
       }
 
-      // Note: Bots will be added via enhanced socket handlers
+      for (const bot of bots) await roomManager.joinRoom(room.code, bot.oderId, bot.username, bot.socketId);
       // We emit the match found event with bot info for separate handling
 
       const match: MatchResult = {
@@ -357,6 +368,7 @@ class MatchmakingService extends EventEmitter {
       logger.info(`Guest match created: ${room.code} with ${players.length} players and ${bots.length} bots`);
       
       this.emit('match:created', match);
+      this.notifyQueuePositions();
     } catch (error) {
       logger.error('Error creating guest match:', error);
       // Re-add players to queue on failure
@@ -368,7 +380,7 @@ class MatchmakingService extends EventEmitter {
    * Create a quick play match
    */
   private async createQuickPlayMatch(players: QueueEntry[], fillWithBots = false): Promise<void> {
-    const targetSize = Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS_TO_START, players.length + 2));
+    const targetSize = Math.min(MAX_PLAYERS, Math.max(5, players.length + 2));
     const botsNeeded = fillWithBots ? Math.max(0, targetSize - players.length) : 0;
     
     const bots: IPlayer[] = [];
@@ -391,7 +403,8 @@ class MatchmakingService extends EventEmitter {
         hostEntry.socketId,
         roomName,
         RoomVisibility.PUBLIC,
-        { ...DEFAULT_ROOM_SETTINGS }
+        { ...DEFAULT_ROOM_SETTINGS },
+        hostEntry.sessionKey
       );
 
       for (let i = 1; i < players.length; i++) {
@@ -399,11 +412,12 @@ class MatchmakingService extends EventEmitter {
           room.code,
           players[i].oderId,
           players[i].username,
-          players[i].socketId
+          players[i].socketId,
+          players[i].sessionKey
         );
       }
 
-      // Note: Bots will be added via enhanced socket handlers
+      for (const bot of bots) await roomManager.joinRoom(room.code, bot.oderId, bot.username, bot.socketId);
 
       const match: MatchResult = {
         roomCode: room.code,
@@ -423,6 +437,7 @@ class MatchmakingService extends EventEmitter {
       logger.info(`Quick play match created: ${room.code} with ${players.length} players and ${bots.length} bots`);
       
       this.emit('match:created', match);
+      this.notifyQueuePositions();
     } catch (error) {
       logger.error('Error creating quick play match:', error);
       players.forEach(p => this.quickPlayQueue.set(p.oderId, p));
@@ -447,7 +462,8 @@ class MatchmakingService extends EventEmitter {
         hostEntry.socketId,
         roomName,
         RoomVisibility.PUBLIC,
-        { ...DEFAULT_ROOM_SETTINGS }
+        { ...DEFAULT_ROOM_SETTINGS },
+        hostEntry.sessionKey
       );
 
       for (let i = 1; i < players.length; i++) {
@@ -455,7 +471,8 @@ class MatchmakingService extends EventEmitter {
           room.code,
           players[i].oderId,
           players[i].username,
-          players[i].socketId
+          players[i].socketId,
+          players[i].sessionKey
         );
       }
 
@@ -477,6 +494,7 @@ class MatchmakingService extends EventEmitter {
       logger.info(`Public match created: ${room.code} with ${players.length} players`);
       
       this.emit('match:created', match);
+      this.notifyQueuePositions();
     } catch (error) {
       logger.error('Error creating public match:', error);
       players.forEach(p => this.publicQueue.set(p.oderId, p));
@@ -556,7 +574,8 @@ class MatchmakingService extends EventEmitter {
     hostUsername: string,
     hostSocketId: string,
     invitedFriends: string[],
-    settings?: Partial<IRoomSettings>
+    settings?: Partial<IRoomSettings>,
+    sessionKey?: string
   ): Promise<string> {
     const roomName = `${hostUsername}'s Private Game`;
     
@@ -566,7 +585,8 @@ class MatchmakingService extends EventEmitter {
       hostSocketId,
       roomName,
       RoomVisibility.PRIVATE,
-      { ...DEFAULT_ROOM_SETTINGS, ...settings }
+      { ...DEFAULT_ROOM_SETTINGS, ...settings },
+      sessionKey
     );
 
     // Note: Invite list is tracked separately by the application layer

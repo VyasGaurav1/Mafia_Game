@@ -3,6 +3,7 @@
  * Handles matchmaking queue and game finding
  */
 
+import type { Socket } from 'socket.io-client';
 import { socketService } from './socketService';
 
 export type MatchType = 'quick' | 'public' | 'guest' | 'friends';
@@ -29,13 +30,16 @@ class MatchmakingService {
   private onCancelledCallbacks: CancelledCallback[] = [];
   private currentQueueId: string | null = null;
 
+  private listeningOn: Socket | null = null;
+
   constructor() {
     this.setupEventListeners();
   }
 
   private setupEventListeners(): void {
     const socket = socketService.getSocket();
-    if (!socket) return;
+    if (!socket || socket === this.listeningOn) return;
+    this.listeningOn = socket;
 
     socket.on('matchmaking:found' as any, (data: MatchFoundData) => {
       this.currentQueueId = null;
@@ -63,7 +67,8 @@ class MatchmakingService {
         return;
       }
 
-      socket.emit('matchmaking:join' as any, { type, friendIds }, (result: any) => {
+      socket.timeout(10000).emit('matchmaking:join' as any, { type, friendIds }, (error: Error | null, result: any) => {
+        if (error) { reject(new Error('Matchmaking did not respond. Try again.')); return; }
         if (result.success) {
           this.currentQueueId = result.queueId;
           resolve({ queueId: result.queueId, position: result.position });
@@ -85,7 +90,7 @@ class MatchmakingService {
         return;
       }
 
-      socket.emit('matchmaking:leave' as any, (_result: any) => {
+      socket.timeout(10000).emit('matchmaking:leave' as any, () => {
         this.currentQueueId = null;
         resolve();
       });
@@ -96,14 +101,15 @@ class MatchmakingService {
    * Get current queue status
    */
   async getStatus(): Promise<QueueStatus> {
-    return new Promise((resolve, _reject) => {
+    return new Promise((resolve, reject) => {
       const socket = socketService.getSocket();
       if (!socket) {
         resolve({ inQueue: false });
         return;
       }
 
-      socket.emit('matchmaking:status' as any, (result: any) => {
+      socket.timeout(10000).emit('matchmaking:status' as any, (error: Error | null, result: any) => {
+        if (error) { reject(new Error('Matchmaking did not respond. Try again.')); return; }
         resolve({
           inQueue: result.inQueue,
           queueType: result.queueType,
@@ -124,7 +130,8 @@ class MatchmakingService {
         return;
       }
 
-      socket.emit('matchmaking:createPrivate' as any, { invitedFriends }, (result: any) => {
+      socket.timeout(10000).emit('matchmaking:createPrivate' as any, { invitedFriends }, (error: Error | null, result: any) => {
+        if (error) { reject(new Error('Matchmaking did not respond. Try again.')); return; }
         if (result.success) {
           resolve(result.roomCode);
         } else {

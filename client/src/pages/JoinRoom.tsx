@@ -1,191 +1,71 @@
-/**
- * JoinRoom Page
- * Handles direct join via shared link: /join/:roomCode
- * - If user already exists, auto-joins immediately
- * - If new user, shows a name input then joins
- */
-
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { FaUsers, FaSpinner } from 'react-icons/fa';
-import toast from 'react-hot-toast';
-import { v4 as uuidv4 } from 'uuid';
-
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { FaArrowRight, FaEnvelopeOpenText } from 'react-icons/fa';
 import { useGameStore } from '@/store/gameStore';
 import { socketService } from '@/services/socketService';
-import Button from '@/components/ui/Button';
-import Input from '@/components/ui/Input';
+import { connectPlayer, EntryShell, errorMessage, useEntryPlayer } from './EntryShell';
 
 export default function JoinRoom() {
-  const { roomCode } = useParams<{ roomCode: string }>();
+  const code = useParams().roomCode?.trim().toUpperCase() || '';
+  const valid = /^[A-Z0-9]{6}$/.test(code);
+  const player = useEntryPlayer();
+  const room = useGameStore(state => state.room);
   const navigate = useNavigate();
-  const { user, setUser, room, setConnectionStatus } = useGameStore();
-
-  const [username, setUsername] = useState('');
-  const [isJoining, setIsJoining] = useState(false);
+  const [name, setName] = useState(player?.username || '');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const joinAttempted = useRef(false);
+  const attempted = useRef('');
+  const pending = useRef(false);
 
-  // If user already has a session and room matches, go straight to lobby
-  useEffect(() => {
-    if (room && room.code === roomCode?.toUpperCase()) {
-      navigate(`/lobby/${room.code}`, { replace: true });
-    }
-  }, [room, roomCode, navigate]);
-
-  // Auto-join if user already exists (returning user clicking a new link)
-  useEffect(() => {
-    if (user && !room && roomCode && !joinAttempted.current) {
-      joinAttempted.current = true;
-      autoJoin(user.oderId, user.username);
-    }
-  }, [user, room, roomCode]);
-
-  const autoJoin = async (oderId: string, name: string) => {
-    if (!roomCode) return;
-    setIsJoining(true);
+  const join = useCallback(async (username: string, switchRoom = false) => {
+    if (!valid || pending.current) return;
+    attempted.current = code;
+    pending.current = true;
+    setBusy(true);
     setError('');
-
     try {
-      // Ensure socket is connected
-      if (!socketService.isConnected()) {
-        setConnectionStatus('connecting');
-        await socketService.connect(oderId, name);
-        setConnectionStatus('connected');
-      }
+      const identity = await connectPlayer(username);
+      const previous = useGameStore.getState().room;
+      if (previous && previous.code !== code && !switchRoom) return;
+      if (previous && previous.code !== code) socketService.leaveRoom(previous.code);
+      const joined = await socketService.joinRoom(code, identity.oderId, identity.username);
+      navigate(`/${joined.isGameActive ? 'game' : 'lobby'}/${joined.code}`, { replace: true });
+    } catch (reason) {
+      setError(errorMessage(reason, 'Could not join this room. Check the code and try again.'));
+    } finally { pending.current = false; setBusy(false); }
+  }, [code, navigate, valid]);
 
-      const joinedRoom = await socketService.joinRoom(
-        roomCode.toUpperCase().trim(),
-        oderId,
-        name
-      );
-
-      toast.success(`Joined room ${joinedRoom.code}!`);
-      navigate(`/lobby/${joinedRoom.code}`, { replace: true });
-    } catch (err: any) {
-      const msg = err.message || 'Failed to join room';
-      setError(msg);
-      toast.error(msg);
-      // Allow retry
-      joinAttempted.current = false;
-    } finally {
-      setIsJoining(false);
+  useEffect(() => {
+    if (!valid || pending.current) return;
+    if (room?.code === code) {
+      navigate(`/${room.isGameActive ? 'game' : 'lobby'}/${code}`, { replace: true });
+    } else if (!room && player && attempted.current !== code) {
+      void join(player.username);
     }
-  };
+  }, [code, valid, room, player, join, navigate]);
 
-  const handleJoin = async () => {
-    const name = username.trim();
-    if (!name || name.length < 2) {
-      toast.error('Name must be at least 2 characters');
-      return;
-    }
-
-    const oderId = uuidv4();
-    const newUser = { oderId, username: name };
-    setUser(newUser);
-
-    await autoJoin(oderId, name);
-  };
-
-  // While auto-joining for existing user, show a spinner
-  if (user && isJoining) {
-    return (
-      <div className="min-h-screen bg-dark-900 flex flex-col items-center justify-center gap-4">
-        <FaSpinner className="text-4xl text-amber-400 animate-spin" />
-        <p className="text-gray-400">Joining room <span className="font-mono text-amber-400">{roomCode?.toUpperCase()}</span>...</p>
-      </div>
-    );
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void join(player?.username || name, !!room && room.code !== code);
   }
 
-  // Name entry form for new users (or error state for existing users)
-  return (
-    <div className="min-h-screen bg-dark-900 relative overflow-hidden flex items-center justify-center">
-      {/* Background effects */}
-      <div className="absolute inset-0 bg-gradient-radial from-blood-500/5 via-transparent to-transparent" />
-      <div className="absolute top-20 left-10 w-64 h-64 bg-blood-500/10 rounded-full blur-3xl animate-pulse-slow" />
-      <div className="absolute bottom-20 right-10 w-96 h-96 bg-amber-500/5 rounded-full blur-3xl animate-pulse-slow" />
-
-      <motion.div
-        initial={{ opacity: 0, y: 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="relative z-10 w-full max-w-md mx-4"
-      >
-        <div className="card p-8 text-center">
-          {/* Header */}
-          <div className="w-16 h-16 bg-blood-500/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
-            <span className="text-4xl">🎭</span>
-          </div>
-          <h1 className="font-display text-2xl font-bold text-white mb-1">Join Mafia Game</h1>
-          <p className="text-gray-400 mb-6">
-            You've been invited to room{' '}
-            <span className="font-mono text-amber-400 tracking-widest">{roomCode?.toUpperCase()}</span>
-          </p>
-
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-4"
-            >
-              <p className="text-red-400 text-sm">{error}</p>
-            </motion.div>
-          )}
-
-          {/* If user exists but join failed, show retry */}
-          {user && !isJoining ? (
-            <div className="space-y-4">
-              <p className="text-gray-300">
-                Welcome back, <span className="font-semibold text-white">{user.username}</span>!
-              </p>
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={() => autoJoin(user.oderId, user.username)}
-                isLoading={isJoining}
-                icon={<FaUsers />}
-              >
-                Join Room
-              </Button>
-              <button
-                onClick={() => navigate('/')}
-                className="text-gray-500 hover:text-gray-300 text-sm transition-colors"
-              >
-                Go to Homepage
-              </button>
-            </div>
-          ) : (
-            /* New user — ask for name */
-            <div className="space-y-4">
-              <Input
-                label="Enter your name"
-                placeholder="Your display name"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
-                maxLength={20}
-                autoFocus
-              />
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={handleJoin}
-                isLoading={isJoining}
-                disabled={username.trim().length < 2}
-                icon={<FaUsers />}
-              >
-                Join Room
-              </Button>
-              <button
-                onClick={() => navigate('/')}
-                className="text-gray-500 hover:text-gray-300 text-sm transition-colors"
-              >
-                Go to Homepage
-              </button>
-            </div>
-          )}
-        </div>
-      </motion.div>
+  return <EntryShell><section className="entry-focus">
+    <div className="entry-focus-art" aria-hidden="true" />
+    <div className="entry-focus-body">
+      <p className="entry-kicker"><FaEnvelopeOpenText /> Room invitation</p>
+      <h1>{valid ? 'Join the table.' : 'Check your invite.'}</h1>
+      {valid ? <>
+        <p className="entry-muted">Room code <b className="entry-inline-code">{code}</b></p>
+        <form className="entry-form" onSubmit={submit}>
+          {player ? <p>Playing as <strong>{player.username}</strong>.</p> : <label>Your name
+            <input className="entry-input" autoComplete="nickname" minLength={2} maxLength={24} required
+              placeholder="Display name" value={name} onChange={event => setName(event.target.value)} /></label>}
+          {room && room.code !== code && <p className="entry-muted">Joining this room will leave your seat in {room.name}.</p>}
+          {error && <p role="alert" className="entry-error">{error}</p>}
+          <button className="entry-btn entry-primary" disabled={busy}>{busy ? 'Joining room…' : room && room.code !== code ? 'Leave current room and join' : 'Join room'}<FaArrowRight /></button>
+        </form>
+      </> : <p className="entry-muted">A room code has six letters or numbers. Ask the host for a fresh link or enter the code on the home screen.</p>}
+      <Link className="entry-text-link" to="/">Back to home</Link>
     </div>
-  );
+  </section></EntryShell>;
 }

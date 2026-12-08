@@ -3,7 +3,7 @@
  * Styled input field with label support
  */
 
-import { InputHTMLAttributes, forwardRef } from 'react';
+import { InputHTMLAttributes, forwardRef, useId } from 'react';
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
@@ -16,14 +16,17 @@ const Input = forwardRef<HTMLInputElement, InputProps>(({
   className = '',
   ...props
 }, ref) => {
+  const generated = useId();
+  const id = props.id || generated;
   return (
     <div className="w-full">
       {label && (
-        <label className="block text-sm font-medium text-gray-300 mb-2">
+        <label htmlFor={id} className="block text-sm font-medium text-gray-300 mb-2">
           {label}
         </label>
       )}
       <input
+        id={id}
         ref={ref}
         className={`
           w-full px-4 py-3 

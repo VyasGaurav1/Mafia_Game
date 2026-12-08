@@ -1,379 +1,132 @@
-/**
- * Matchmaking Page
- * Queue interface for finding games
- */
-
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { FaArrowRight, FaClock, FaSearch } from 'react-icons/fa';
 import { useAuthStore } from '@/store/authStore';
-import { matchmakingService, MatchType, MatchFoundData } from '@/services/matchmakingService';
-import { friendsService, Friend } from '@/services/friendsService';
-import { Button } from '@/components/ui';
+import { useGameStore } from '@/store/gameStore';
+import { matchmakingService, type MatchType } from '@/services/matchmakingService';
 
-const Matchmaking: React.FC = () => {
+import { friendsService, type Friend } from '@/services/friendsService';
+import { connectPlayer, EntryShell, errorMessage, useEntryPlayer } from './EntryShell';
+
+export default function Matchmaking() {
+  const player = useEntryPlayer();
+  const account = useAuthStore(state => state.user);
+  const room = useGameStore(state => state.room);
+  const connection = useGameStore(state => state.connectionStatus);
   const navigate = useNavigate();
-  const { user, isGuest } = useAuthStore();
-  
-  const [selectedMode, setSelectedMode] = useState<MatchType | null>(null);
-  const [inQueue, setInQueue] = useState(false);
-  const [queuePosition, setQueuePosition] = useState(0);
-  const [queueTime, setQueueTime] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  
-  // Friends selection for private games
+  const [name, setName] = useState(player?.username || '');
+  const [mode, setMode] = useState<MatchType>('quick');
+  const [busy, setBusy] = useState(false);
+  const [queued, setQueued] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState('');
   const [friends, setFriends] = useState<Friend[]>([]);
-  const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
-  const [showFriendsList, setShowFriendsList] = useState(false);
-  const [loadingFriends, setLoadingFriends] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [friendError, setFriendError] = useState('');
+  const [friendsLoading, setFriendsLoading] = useState(false);
+  const [foundRoom, setFoundRoom] = useState('');
+  const mounted = useRef(false);
+  const requested = useRef(false);
 
-  // Queue timer
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | undefined;
-    if (inQueue) {
-      interval = setInterval(() => {
-        setQueueTime(t => t + 1);
-      }, 1000);
-    }
+    mounted.current = true;
+    const offPosition = matchmakingService.onPositionUpdate(setPosition);
+    const offCancel = matchmakingService.onCancelled(reason => { requested.current = false; setQueued(false); setError(reason); });
+    const offFound = matchmakingService.onMatchFound(({roomCode}) => {
+      requested.current = false;
+      setQueued(false);
+      setFoundRoom(roomCode);
+      navigate(`/join/${roomCode}`, { replace: true });
+    });
     return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [inQueue]);
-
-  // Set up matchmaking listeners
-  useEffect(() => {
-    const unsubMatch = matchmakingService.onMatchFound((data: MatchFoundData) => {
-      navigate(`/lobby/${data.roomCode}`);
-    });
-
-    const unsubPosition = matchmakingService.onPositionUpdate((position: number) => {
-      setQueuePosition(position);
-    });
-
-    const unsubCancel = matchmakingService.onCancelled((reason: string) => {
-      setInQueue(false);
-      setError(reason);
-    });
-
-    return () => {
-      unsubMatch();
-      unsubPosition();
-      unsubCancel();
+      mounted.current = false;
+      offPosition(); offFound(); offCancel();
+      if (requested.current) { requested.current = false; void matchmakingService.leaveQueue().catch(() => {}); }
     };
   }, [navigate]);
 
-  // Load friends list for authenticated users
   useEffect(() => {
-    if (!isGuest && showFriendsList) {
-      loadFriends();
-    }
-  }, [isGuest, showFriendsList]);
-
-  const loadFriends = async () => {
-    setLoadingFriends(true);
-    try {
-      const onlineFriends = await friendsService.getOnlineFriends();
-      setFriends(onlineFriends);
-    } catch (err) {
-      console.error('Failed to load friends:', err);
-    } finally {
-      setLoadingFriends(false);
-    }
-  };
-
-  const handleJoinQueue = async (mode: MatchType) => {
-    setError(null);
-    setSelectedMode(mode);
-    
-    try {
-      if (mode === 'friends') {
-        if (selectedFriends.length === 0) {
-          setShowFriendsList(true);
-          return;
-        }
-        const roomCode = await matchmakingService.createPrivateRoom(selectedFriends);
-        navigate(`/lobby/${roomCode}`);
-        return;
-      }
-
-      const result = await matchmakingService.joinQueue(mode);
-      setInQueue(true);
-      setQueuePosition(result.position);
-      setQueueTime(0);
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const handleLeaveQueue = async () => {
-    await matchmakingService.leaveQueue();
-    setInQueue(false);
-    setSelectedMode(null);
-    setQueueTime(0);
-  };
-
-  const handleCreatePrivateRoom = async () => {
-    if (selectedFriends.length === 0) {
-      setError('Select at least one friend');
+    if (!queued) return;
+    if (connection === 'disconnected') {
+      requested.current = false;
+      setQueued(false);
+      setError('Your connection dropped. Search again to rejoin the queue.');
       return;
     }
-    
+    const timer = window.setInterval(() => setElapsed(n => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [queued, connection]);
+
+  useEffect(() => {
+    if (mode !== 'friends') return;
+    let active = true;
+    setFriendsLoading(true);
+    setFriendError('');
+    friendsService.getOnlineFriends().then(items => { if (active) setFriends(items); })
+      .catch(() => { if (active) setFriendError('Your friends list is unavailable. You can still invite people by sharing the room code.'); })
+      .finally(() => { if (active) setFriendsLoading(false); });
+    return () => { active = false; };
+  }, [mode]);
+
+  async function search(event: FormEvent) {
+    event.preventDefault();
+    if (busy || requested.current || room) return;
+    setBusy(true);
+    setError('');
     try {
-      const roomCode = await matchmakingService.createPrivateRoom(selectedFriends);
-      navigate(`/lobby/${roomCode}`);
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
+      await connectPlayer(player?.username || name);
+      if (!mounted.current) return;
+      matchmakingService.reinitialize();
+      if (mode === 'friends') {
+        const code = await matchmakingService.createPrivateRoom(selected);
+        if (mounted.current) navigate(`/join/${code}`, { replace: true });
+        return;
+      }
+      requested.current = true;
+      const result = await matchmakingService.joinQueue((!account || account.isGuest) ? 'guest' : mode);
+      if (!mounted.current || !requested.current) return;
+      setQueued(true); setPosition(result.position); setElapsed(0);
+    } catch (reason) {
+      requested.current = false;
+      setError(errorMessage(reason, 'Could not start the search. Try again.'));
+    } finally { if (mounted.current) setBusy(false); }
+  }
 
-  const toggleFriend = (oderId: string) => {
-    setSelectedFriends(prev => 
-      prev.includes(oderId)
-        ? prev.filter(id => id !== oderId)
-        : [...prev, oderId]
-    );
-  };
+  async function cancel() {
+    setBusy(true);
+    try { await matchmakingService.leaveQueue(); requested.current = false; setQueued(false); }
+    catch (reason) { setError(errorMessage(reason, 'Could not leave the queue. Try again.')); }
+    finally { setBusy(false); }
+  }
 
-  const formatTime = (seconds: number): string => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  const modes = [
-    {
-      type: 'quick' as MatchType,
-      name: 'Quick Play',
-      description: 'Fast matchmaking with players of similar skill',
-      icon: '⚡',
-      disabled: false
-    },
-    {
-      type: 'public' as MatchType,
-      name: 'Public Game',
-      description: 'Join a public lobby and wait for players',
-      icon: '🌐',
-      disabled: false
-    },
-    {
-      type: 'friends' as MatchType,
-      name: 'Friends Only',
-      description: 'Create a private game with your friends',
-      icon: '👥',
-      disabled: isGuest
-    },
-    {
-      type: 'guest' as MatchType,
-      name: 'Guest Game',
-      description: 'Quick games with other guests (60s timeout)',
-      icon: '🎭',
-      disabled: !isGuest
-    }
-  ];
-
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-purple-950 to-gray-900 p-4">
-      <div className="max-w-4xl mx-auto">
-        {/* Header */}
-        <div className="text-center mb-8 pt-8">
-          <h1 className="text-4xl font-bold text-white mb-2">Find a Game</h1>
-          <p className="text-gray-400">
-            {user ? `Playing as ${user.username}` : 'Select a game mode'}
-            {isGuest && <span className="text-yellow-500 ml-2">(Guest)</span>}
-          </p>
-        </div>
-
-        {/* Error Message */}
-        <AnimatePresence>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="bg-red-500/20 border border-red-500/50 rounded-lg p-4 mb-6 text-center"
-            >
-              <p className="text-red-400">{error}</p>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Queue Status */}
-        <AnimatePresence>
-          {inQueue && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-gray-800/80 backdrop-blur-sm rounded-xl p-8 mb-8 text-center border border-purple-500/50"
-            >
-              <div className="mb-4">
-                <div className="w-16 h-16 mx-auto mb-4 rounded-full border-4 border-purple-500 border-t-transparent animate-spin"></div>
-                <h2 className="text-2xl font-bold text-white">Finding Game...</h2>
-                <p className="text-gray-400 mt-2">
-                  {selectedMode === 'quick' && 'Matching you with similar players'}
-                  {selectedMode === 'public' && 'Waiting for players to join'}
-                  {selectedMode === 'guest' && 'Finding other guests (60s max)'}
-                </p>
-              </div>
-              
-              <div className="flex justify-center gap-8 mb-6">
-                <div>
-                  <div className="text-3xl font-bold text-purple-400">{queuePosition}</div>
-                  <div className="text-sm text-gray-500">Queue Position</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-bold text-purple-400">{formatTime(queueTime)}</div>
-                  <div className="text-sm text-gray-500">Wait Time</div>
-                </div>
-              </div>
-
-              <Button
-                variant="danger"
-                onClick={handleLeaveQueue}
-                className="px-8"
-              >
-                Cancel
-              </Button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Friends Selection Modal */}
-        <AnimatePresence>
-          {showFriendsList && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
-              onClick={() => setShowFriendsList(false)}
-            >
-              <motion.div
-                initial={{ scale: 0.9 }}
-                animate={{ scale: 1 }}
-                exit={{ scale: 0.9 }}
-                className="bg-gray-800 rounded-xl p-6 max-w-md w-full max-h-[80vh] overflow-hidden"
-                onClick={e => e.stopPropagation()}
-              >
-                <h3 className="text-xl font-bold text-white mb-4">Invite Friends</h3>
-                
-                {loadingFriends ? (
-                  <div className="text-center py-8">
-                    <div className="w-8 h-8 mx-auto border-2 border-purple-500 border-t-transparent rounded-full animate-spin"></div>
-                    <p className="text-gray-400 mt-2">Loading friends...</p>
-                  </div>
-                ) : friends.length === 0 ? (
-                  <div className="text-center py-8">
-                    <p className="text-gray-400">No friends online</p>
-                    <p className="text-sm text-gray-500 mt-2">Add friends to invite them to games</p>
-                  </div>
-                ) : (
-                  <div className="space-y-2 max-h-60 overflow-y-auto mb-4">
-                    {friends.map(friend => (
-                      <button
-                        key={friend.oderId}
-                        onClick={() => toggleFriend(friend.oderId)}
-                        className={`w-full p-3 rounded-lg flex items-center justify-between transition-colors ${
-                          selectedFriends.includes(friend.oderId)
-                            ? 'bg-purple-600/30 border border-purple-500'
-                            : 'bg-gray-700 hover:bg-gray-600'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className={`w-3 h-3 rounded-full ${
-                            friend.status === 'online' ? 'bg-green-500' :
-                            friend.status === 'in-game' ? 'bg-yellow-500' : 'bg-gray-500'
-                          }`}></div>
-                          <span className="text-white">{friend.username}</span>
-                        </div>
-                        {selectedFriends.includes(friend.oderId) && (
-                          <svg className="w-5 h-5 text-purple-400" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                          </svg>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex gap-3">
-                  <Button
-                    variant="secondary"
-                    onClick={() => setShowFriendsList(false)}
-                    className="flex-1"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="primary"
-                    onClick={handleCreatePrivateRoom}
-                    disabled={selectedFriends.length === 0}
-                    className="flex-1"
-                  >
-                    Create Room ({selectedFriends.length})
-                  </Button>
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Game Modes Grid */}
-        {!inQueue && (
-          <div className="grid md:grid-cols-2 gap-4 mb-8">
-            {modes.map(mode => (
-              <motion.button
-                key={mode.type}
-                whileHover={{ scale: mode.disabled ? 1 : 1.02 }}
-                whileTap={{ scale: mode.disabled ? 1 : 0.98 }}
-                onClick={() => !mode.disabled && handleJoinQueue(mode.type)}
-                disabled={mode.disabled}
-                className={`p-6 rounded-xl text-left transition-colors ${
-                  mode.disabled
-                    ? 'bg-gray-800/40 cursor-not-allowed opacity-50'
-                    : 'bg-gray-800/80 hover:bg-gray-700/80 border border-gray-700 hover:border-purple-500/50'
-                }`}
-              >
-                <div className="flex items-start gap-4">
-                  <span className="text-3xl">{mode.icon}</span>
-                  <div>
-                    <h3 className="text-xl font-bold text-white mb-1">{mode.name}</h3>
-                    <p className="text-gray-400 text-sm">{mode.description}</p>
-                    {mode.disabled && mode.type === 'friends' && (
-                      <p className="text-yellow-500 text-xs mt-2">Login required</p>
-                    )}
-                    {mode.disabled && mode.type === 'guest' && (
-                      <p className="text-gray-500 text-xs mt-2">For guests only</p>
-                    )}
-                  </div>
-                </div>
-              </motion.button>
-            ))}
-          </div>
-        )}
-
-        {/* Alternative Options */}
-        {!inQueue && (
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Button
-              variant="secondary"
-              onClick={() => navigate('/join')}
-              className="px-6"
-            >
-              Join with Room Code
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => navigate('/')}
-              className="px-6"
-            >
-              Back to Home
-            </Button>
-          </div>
-        )}
-      </div>
+  const registered = !!account && !account.isGuest;
+  return <EntryShell><section className="entry-focus">
+    <div className="entry-focus-art" aria-hidden="true" />
+    <div className="entry-focus-body">
+      <p className="entry-kicker"><FaSearch /> Matchmaking</p>
+      <h1>{queued ? 'Finding your table.' : 'Find a game.'}</h1>
+      {room ? <Link className="entry-btn entry-primary" to={`/${room.isGameActive ? 'game' : 'lobby'}/${room.code}`}>Return to your room <FaArrowRight /></Link> :
+        queued ? <>
+          <p className="entry-muted" role="status">Searching for players{position > 0 ? ` · Queue position ${position}` : ''}.</p>
+          <div className="entry-time"><FaClock />{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</div>
+          <button className="entry-btn entry-secondary entry-full" onClick={cancel} disabled={busy}>Cancel search</button>
+        </> : <form className="entry-form" onSubmit={search}>
+          {player ? <p className="entry-muted">Playing as <strong>{player.username}</strong></p> :
+            <label>Your name<input className="entry-input" autoComplete="nickname" placeholder="Display name" value={name}
+              onChange={event => setName(event.target.value)} minLength={2} maxLength={24} required /></label>}
+          {registered && <label>Match type<select className="entry-input" value={mode} onChange={event => setMode(event.target.value as MatchType)}>
+            <option value="quick">Quick play</option><option value="public">Player-only match</option><option value="friends">Private room with friends</option>
+          </select></label>}
+          {mode === 'friends' ? <div className="entry-friends"><strong>Invite online friends</strong>
+            {friendsLoading ? <p>Loading friends…</p> : friendError ? <p>{friendError}</p> : !friends.length ? <p>No friends online. Share the invite link once your room opens.</p> :
+              friends.map(friend => <label key={friend.oderId}><input type="checkbox" checked={selected.includes(friend.oderId)}
+                onChange={event => setSelected(current => event.target.checked ? [...current, friend.oderId] : current.filter(id => id !== friend.oderId))} />{friend.displayName || friend.username}</label>)}
+          </div> : <p className="entry-muted">{mode === 'public' ? 'Wait for a table of human players.' : 'Join other players in the queue. Bots fill the remaining seats if the table stays small.'}</p>}
+          <button className="entry-btn entry-primary" disabled={busy || !!foundRoom}>{busy ? 'Connecting…' : mode === 'friends' ? 'Create private room' : 'Start search'}<FaArrowRight /></button>
+        </form>}
+      {error && <p role="alert" className="entry-error">{error}</p>}
+      <Link className="entry-text-link" to="/">Back to home</Link>
     </div>
-  );
-};
-
-export default Matchmaking;
+  </section></EntryShell>;
+}

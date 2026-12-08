@@ -186,6 +186,8 @@ export interface IRoom {
 }
 
 export interface IRoomSettings {
+  enableDoctor?: boolean;
+  enableDetective?: boolean;
   enableDonMafia: boolean;
   enableGodfather: boolean;
   enableJester: boolean;
@@ -317,6 +319,7 @@ export interface ChatPayload {
 // ============================================
 
 export interface ServerToClientEvents {
+  'room:lobby': (room: IRoomPublic) => void;
   'room:created': (room: IRoomPublic) => void;
   'room:joined': (data: { room: IRoomPublic; player: IPlayerPublic }) => void;
   'room:updated': (room: IRoomPublic) => void;
@@ -329,13 +332,13 @@ export interface ServerToClientEvents {
   'game:phaseChange': (data: { phase: GamePhase; timer: number; dayNumber: number }) => void;
   'game:roleReveal': (data: { role: Role; team: Team; teammates?: string[] }) => void;
   'game:stateUpdate': (state: IGameStatePublic) => void;
-  'game:end': (data: { winner: WinCondition; winningTeam: Team; winningPlayers: IPlayerPublic[] }) => void;
+  'game:end': (data: { winner: WinCondition; winningTeam: Team; winningPlayers: IPlayerPublic[]; allPlayers: IPlayerPublic[] }) => void;
   
   'timer:update': (data: { remaining: number; phase: GamePhase }) => void;
   'timer:roleSpecific': (data: { remaining: number; forRole: Role }) => void;
   
   'night:actionRequired': (data: { role: Role; timer: number; validTargets: string[] }) => void;
-  'night:actionConfirmed': (data: { actionType: ActionType }) => void;
+  'night:actionConfirmed': (data: { actionType: ActionType; phase?: GamePhase }) => void;
   'night:result': (result: INightResult) => void;
   'night:detectiveResult': (data: { targetId: string; isGuilty: boolean }) => void;
   'night:donResult': (data: { targetId: string; isDetective: boolean }) => void;
@@ -347,7 +350,7 @@ export interface ServerToClientEvents {
   'vote:update': (data: { votes: Record<string, number>; hasVoted: string[] }) => void;
   'vote:result': (data: { eliminatedId?: string; eliminatedRole?: Role; voteCounts: Record<string, number> }) => void;
   
-  'player:eliminated': (data: { playerId: string; role: Role; reason: 'vote' | 'kill' }) => void;
+  'player:eliminated': (data: { playerId: string; role?: Role; reason: 'vote' | 'kill' | 'leave' }) => void;
   'player:disconnected': (playerId: string) => void;
   'player:reconnected': (playerId: string) => void;
   
@@ -362,12 +365,18 @@ export interface ServerToClientEvents {
 // ============================================
 
 export interface ClientToServerEvents {
+  'matchmaking:join': (payload: { type: string; friendIds?: string[] }, cb: (result: { success: boolean; error?: string; position?: number; estimatedWait?: number; queueId?: string }) => void) => void;
+  'matchmaking:leave': (cb?: (result: { success: boolean }) => void) => void;
+  'matchmaking:status': (cb: (result: { inQueue: boolean; position?: number | null }) => void) => void;
+  'matchmaking:createPrivate': (payload: { invitedFriends: string[] }, cb: (result: { success: boolean; roomCode?: string; error?: string }) => void) => void;
+  'room:rematch': (roomId: string, callback: (result: { success: boolean; room?: IRoomPublic; error?: string }) => void) => void;
+  'room:addBots': (roomId: string, callback: (result: { success: boolean; room?: IRoomPublic; error?: string }) => void) => void;
   'room:create': (payload: RoomCreatePayload, callback: (response: { success: boolean; room?: IRoomPublic; error?: string }) => void) => void;
   'room:join': (payload: RoomJoinPayload, callback: (response: { success: boolean; room?: IRoomPublic; error?: string }) => void) => void;
   'room:list': (callback: (response: { success: boolean; rooms: IRoomPublic[]; error?: string }) => void) => void;
   'room:leave': (roomId: string) => void;
   'room:kick': (data: { roomId: string; targetId: string }) => void;
-  'room:updateSettings': (data: { roomId: string; settings: Partial<IRoomSettings> }) => void;
+  'room:updateSettings': (data: { roomId: string; settings: Partial<IRoomSettings> }, callback?: (result: { success: boolean; error?: string }) => void) => void;
   'room:updateVisibility': (data: { roomId: string; visibility: RoomVisibility }, callback?: (response: { success: boolean; error?: string }) => void) => void;
   
   'game:start': (roomId: string, callback: (response: { success: boolean; error?: string }) => void) => void;

@@ -20,8 +20,7 @@ import { socketService } from '@/services/socketService';
 interface SettingsPanelProps {
   settings: IRoomSettings;
   isHost: boolean;
-  onUpdateSettings: (settings: Partial<IRoomSettings>) => void;
-  onClose: () => void;
+  onUpdateSettings: (settings: Partial<IRoomSettings>) => Promise<void>;
   playerCount: number;
   roomCode: string;
   roomVisibility: RoomVisibility;
@@ -33,7 +32,6 @@ export default function SettingsPanel({
   settings,
   isHost,
   onUpdateSettings,
-  onClose: _onClose,
   playerCount,
   roomCode,
   roomVisibility
@@ -44,16 +42,20 @@ export default function SettingsPanel({
     timers: { ...DEFAULT_TIMER_SETTINGS, ...(settings.timers || {}) }
   });
   const [hasChanges, setHasChanges] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savingVisibility, setSavingVisibility] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [visibility, setVisibility] = useState(roomVisibility);
   const [expandedSection, setExpandedSection] = useState<SettingsSection | null>('roles');
 
   useEffect(() => {
+    if (hasChanges) return;
     setLocalSettings({
       ...DEFAULT_ROOM_SETTINGS,
       ...settings,
       timers: { ...DEFAULT_TIMER_SETTINGS, ...(settings.timers || {}) }
     });
-  }, [settings]);
+  }, [settings, hasChanges]);
 
   useEffect(() => {
     setVisibility(roomVisibility);
@@ -80,9 +82,17 @@ export default function SettingsPanel({
     setHasChanges(true);
   };
 
-  const handleSave = () => {
-    onUpdateSettings(localSettings);
-    setHasChanges(false);
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError('');
+    try {
+      await onUpdateSettings(localSettings);
+      setHasChanges(false);
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : 'Could not save settings.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleReset = () => {
@@ -95,7 +105,8 @@ export default function SettingsPanel({
   };
 
   const handleVisibilityToggle = async () => {
-    if (!isHost) return;
+    if (!isHost || savingVisibility) return;
+    setSavingVisibility(true);
     const newVisibility = visibility === RoomVisibility.PUBLIC
       ? RoomVisibility.PRIVATE
       : RoomVisibility.PUBLIC;
@@ -109,6 +120,8 @@ export default function SettingsPanel({
       );
     } catch (error: any) {
       toast.error(error.message || 'Failed to update visibility');
+    } finally {
+      setSavingVisibility(false);
     }
   };
 
@@ -477,19 +490,20 @@ export default function SettingsPanel({
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-dark-700">
           <button
             onClick={handleReset}
-            disabled={!hasChanges}
+            disabled={!hasChanges || saving}
             className="px-3 py-1.5 text-sm text-gray-400 hover:text-white disabled:opacity-40 transition-colors"
           >
             Reset
           </button>
           <button
             onClick={handleSave}
-            disabled={!hasChanges}
+            disabled={!hasChanges || saving}
             className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:bg-dark-600 disabled:text-gray-500 text-dark-900 text-sm font-semibold rounded-lg flex items-center gap-1.5 transition-colors"
           >
             <FaSave className="text-xs" />
-            Save
+            {saving ? 'Saving…' : 'Save'}
           </button>
+            {saveError && <p role="alert" className="text-red-300 text-sm">{saveError}</p>}
         </div>
       )}
     </div>

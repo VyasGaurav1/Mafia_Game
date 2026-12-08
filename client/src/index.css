@@ -221,3 +221,13 @@ body {
     color: black;
   }
 }
+.fullscreen-control { display:inline-grid; place-items:center; width:44px; height:44px; flex:none; border:1px solid #ffffff38; border-radius:9px; background:#15171c; color:#f9e9d5; }
+.fullscreen-control:hover { background:#323139; }
+.fullscreen-help { margin:auto; width:min(90vw,24rem); padding:1.5rem; border:1px solid #725947; border-radius:14px; color:#f4eadd; background:#201c1b; }
+.fullscreen-help h2 { font:600 1.4rem Georgia,serif; }
+.fullscreen-help p { margin:1rem 0; }
+.fullscreen-help button { min-height:44px; padding:0 1rem; border-radius:8px; background:#f3b278; color:#201b18; }
+.fullscreen-help::backdrop { background:#000b; }
+#root, .min-h-screen { min-height:100dvh; }
+:focus-visible { outline:2px solid #efb275; outline-offset:3px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; } }

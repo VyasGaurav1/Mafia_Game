@@ -336,6 +336,12 @@ class BotService {
     const bot = this.activeBots.get(oderId);
     if (!bot) return;
 
+    bot.suspicions.clear();
+    bot.confirmedRoles.clear();
+    bot.confirmedTown.clear();
+    bot.confirmedMafia.clear();
+    bot.votingHistory.clear();
+    bot.lastActionTarget = undefined;
     bot.role = role;
     bot.team = team;
 
@@ -372,7 +378,6 @@ class BotService {
 
     switch (bot.role) {
       case Role.MAFIA:
-      case Role.DON_MAFIA:
       case Role.GODFATHER:
       case Role.MAFIOSO:
         targetId = this.decideMafiaKill(bot, validTargets, gameContext);
@@ -389,9 +394,9 @@ class BotService {
         break;
 
       case Role.DON_MAFIA:
-        if (phase === GamePhase.DON_ACTION) {
-          targetId = this.decideDonInvestigation(bot, validTargets, gameContext);
-        }
+        targetId = phase === GamePhase.DON_ACTION
+          ? this.decideDonInvestigation(bot, validTargets, gameContext)
+          : this.decideMafiaKill(bot, validTargets, gameContext);
         break;
 
       case Role.VIGILANTE:

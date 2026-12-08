@@ -23,7 +23,7 @@ export const apiLimiter = rateLimit({
   },
   skip: (req) => {
     // Skip rate limiting for health check
-    return req.path === '/api/health';
+    return req.path === '/health';
   },
   standardHeaders: true,
   legacyHeaders: false

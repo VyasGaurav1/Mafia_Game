@@ -1,7 +1,7 @@
 /**
  * Enhanced Socket.IO Event Handlers
  * Integration layer for new services (auth, matchmaking, bots, friends, moderation)
- * 
+ *
  * This module provides helper functions that can be integrated with the main handlers
  */
 
@@ -44,7 +44,7 @@ const activeBots: Map<string, IBot[]> = new Map(); // roomCode -> bots in room
  */
 export async function verifySocketAuth(socket: Socket): Promise<{ oderId: string; username: string; isGuest: boolean } | null> {
   const token = socket.handshake.auth.token;
-  
+
   if (token) {
     const payload = authService.verifyToken(token);
     if (payload) {
@@ -55,7 +55,7 @@ export async function verifySocketAuth(socket: Socket): Promise<{ oderId: string
       };
     }
   }
-  
+
   // Fall back to guest/anonymous
   const guestData = authService.createGuestUser();
   return {
@@ -69,7 +69,7 @@ export async function verifySocketAuth(socket: Socket): Promise<{ oderId: string
  * Check if a message passes moderation
  */
 export function checkMessageModeration(
-  oderId: string, 
+  oderId: string,
   roomCode: string,
   content: string
 ): { allowed: boolean; filtered: string; reason?: string } {
@@ -87,11 +87,11 @@ export async function addBotsToRoom(
   difficulty: BotDifficulty = BotDifficulty.MEDIUM
 ): Promise<IBot[]> {
   const bots: IBot[] = [];
-  
+
   for (let i = 0; i < count; i++) {
     const bot = botService.createBot(difficulty);
     bots.push(bot);
-    
+
     // Add bot to room
     await roomManager.joinRoom(
       roomCode,
@@ -99,7 +99,7 @@ export async function addBotsToRoom(
       bot.username,
       `bot_${bot.oderId}` // Virtual socket ID
     );
-    
+
     // Notify room of bot joining (they appear as regular players)
     io.to(roomCode).emit('room:playerJoined', {
       odId: bot.oderId,
@@ -111,10 +111,10 @@ export async function addBotsToRoom(
       isConnected: true
     });
   }
-  
+
   // Track bots for this room
   activeBots.set(roomCode, [...(activeBots.get(roomCode) || []), ...bots]);
-  
+
   return bots;
 }
 
@@ -129,12 +129,12 @@ export async function processBotTurn(
 ): Promise<void> {
   const bots = activeBots.get(roomCode) || [];
   const gameEngine = roomManager.getGameEngine(roomCode);
-  
+
   if (!gameEngine || bots.length === 0) return;
-  
+
   const state = gameEngine.getState();
   if (!state) return;
-  
+
   // Build game context for bot decisions
   const gameContext = {
     alivePlayers: state.alivePlayers as string[],
@@ -144,14 +144,14 @@ export async function processBotTurn(
     recentKills: [] as string[],
     recentVotes: new Map<string, string>()
   };
-  
+
   for (const bot of bots) {
     // Skip dead bots
     if (!state.alivePlayers.includes(bot.oderId)) continue;
-    
+
     const botRole = state.roleAssignments.get(bot.oderId) as Role;
     if (!botRole) continue;
-    
+
     // Get bot decision based on phase
     if (phase === GamePhase.VOTING) {
       const currentVotes = new Map<string, number>();
@@ -183,12 +183,12 @@ export async function generateBotChat(
 ): Promise<void> {
   const bots = activeBots.get(roomCode) || [];
   const gameEngine = roomManager.getGameEngine(roomCode);
-  
+
   if (!gameEngine || bots.length === 0) return;
-  
+
   const state = gameEngine.getState();
   if (!state) return;
-  
+
   // Build game context
   const gameContext = {
     alivePlayers: state.alivePlayers,
@@ -198,21 +198,21 @@ export async function generateBotChat(
     recentKills: [] as string[],
     recentVotes: new Map<string, string>()
   };
-  
+
   for (const bot of bots) {
     // Skip dead bots
     if (!state.alivePlayers.includes(bot.oderId)) continue;
-    
+
     // 50% chance this bot speaks
     if (Math.random() > 0.5) continue;
-    
+
     const messageResult = botService.generateChatMessage(
-      bot.oderId, 
-      state.currentPhase, 
+      bot.oderId,
+      state.phase,
       false, // isMafiaChat
       gameContext
     );
-    
+
     if (messageResult.message) {
       // Random delay 5-30 seconds
       setTimeout(() => {
@@ -223,7 +223,7 @@ export async function generateBotChat(
           messageResult.message!,
           'player'
         );
-        
+
         if (chatMsg) {
           io.to(roomCode).emit('day:chat', chatMsg);
         }
@@ -242,15 +242,15 @@ export async function handleGameEnd(
 ): Promise<void> {
   const room = roomManager.getRoom(roomCode);
   const gameEngine = roomManager.getGameEngine(roomCode);
-  
+
   if (!room || !gameEngine) return;
-  
+
   const state = gameEngine.getState();
   if (!state) return;
-  
+
   const roomBots = activeBots.get(roomCode) || [];
   const botIds = new Set(roomBots.map(b => b.oderId));
-  
+
   // Build player records for stats (exclude bots)
   const playerRecords: IPlayerGameRecord[] = room.players
     .filter(p => !botIds.has(p.oderId))
@@ -263,12 +263,12 @@ export async function handleGameEnd(
       isWinner: state.teamAssignments.get(p.oderId) === winningTeam,
       actions: []
     }));
-  
+
   // Get winning player oderIds
   const winningPlayers = playerRecords
     .filter(p => p.isWinner)
     .map(p => p.oderId);
-  
+
   // Record game and update stats
   try {
     await statsService.recordGame(
@@ -286,12 +286,12 @@ export async function handleGameEnd(
       roomBots.length > 0, // hadBots
       roomBots.length // botCount
     );
-    
+
     logger.info(`Stats recorded for game ${roomCode}`);
   } catch (error) {
     logger.error('Error recording game stats:', error);
   }
-  
+
   // Cleanup bots
   roomBots.forEach(bot => botService.removeBot(bot.oderId));
   activeBots.delete(roomCode);
@@ -303,7 +303,7 @@ export async function handleGameEnd(
 export function setupMatchmakingEventListeners(io: Server): void {
   matchmakingService.on('matchFound', (data: any) => {
     const { roomCode, players } = data;
-    
+
     players.forEach((player: QueueEntry) => {
       io.to(player.socketId).emit('matchmaking:found' as any, {
         roomCode,
@@ -344,4 +344,3 @@ function getActionTypeForPhase(phase: GamePhase): ActionType {
 }
 
 export { activeBots };
-

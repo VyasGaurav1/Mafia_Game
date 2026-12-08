@@ -1,131 +1,144 @@
-/**
- * E2E Tests - Game Flow
- * Tests the complete user journey through the game
- */
+import { test, expect, type Page } from '@playwright/test';
 
-import { test, expect } from '@playwright/test';
+async function createTable(page: Page) {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create room' }).click();
+  const form = page.getByRole('dialog');
+  await form.getByPlaceholder('Display name').fill('Morgan');
+  await form.getByRole('button', { name: 'Create room' }).click();
+  await expect(page).toHaveURL(/\/lobby\/[A-Z0-9]{6}$/);
+  return page.url().slice(-6);
+}
 
-test.describe('Game Flow', () => {
-  test('should load landing page', async ({ page }) => {
-    await page.goto('/');
-    
-    // Check page title
-    await expect(page).toHaveTitle(/Mafia/i);
-    
-    // Check for main heading or logo
-    const heading = page.getByRole('heading', { level: 1 });
-    await expect(heading).toBeVisible();
-  });
-
-  test('user can create a room', async ({ page }) => {
-    await page.goto('/');
-    
-    // Click create game button
-    const createButton = page.getByRole('button', { name: /create/i });
-    await createButton.click();
-    
-    // Should navigate to lobby
-    await expect(page).toHaveURL(/\/lobby/);
-    
-    // Should display room code
-    const roomCodeElement = page.locator('[data-testid="room-code"]');
-    const roomCode = await roomCodeElement.textContent();
-    expect(roomCode).toMatch(/^[A-Z0-9]{6}$/);
-  });
-
-  test('user can join a room with code', async ({ page }) => {
-    await page.goto('/');
-    
-    // Click join game
-    const joinButton = page.getByRole('button', { name: /join/i });
-    await joinButton.click();
-    
-    // Enter a test room code (this would need a real room in actual test)
-    const codeInput = page.getByPlaceholder(/room code/i);
-    await codeInput.fill('TEST01');
-    
-    // Submit
-    const submitButton = page.getByRole('button', { name: /join/i });
-    await submitButton.click();
-    
-    // Should attempt to join (may fail if room doesn't exist)
-    await page.waitForTimeout(1000);
-  });
-
-  test('multiple users can join same room', async ({ browser }) => {
-    const context1 = await browser.newContext();
-    const context2 = await browser.newContext();
-    
-    const page1 = await context1.newPage();
-    const page2 = await context2.newPage();
-    
-    // User 1 creates room
-    await page1.goto('/');
-    await page1.getByRole('button', { name: /create/i }).click();
-    await expect(page1).toHaveURL(/\/lobby/);
-    
-    const roomCode = await page1.locator('[data-testid="room-code"]').textContent();
-    
-    // User 2 joins room
-    await page2.goto('/');
-    await page2.getByRole('button', { name: /join/i }).click();
-    await page2.getByPlaceholder(/room code/i).fill(roomCode || '');
-    await page2.getByRole('button', { name: /join/i }).click();
-    
-    // Both users should see each other (if implemented)
-    await page1.waitForTimeout(2000);
-    await page2.waitForTimeout(2000);
-    
-    await context1.close();
-    await context2.close();
-  });
-
-  test('user can set username', async ({ page }) => {
-    await page.goto('/');
-    
-    // Look for username input
-    const usernameInput = page.getByPlaceholder(/username|name/i);
-    if (await usernameInput.isVisible()) {
-      await usernameInput.fill('TestPlayer');
-      
-      // Verify username was set
-      const value = await usernameInput.inputValue();
-      expect(value).toBe('TestPlayer');
-    }
-  });
+test('rules, invalid invites, and mobile layout', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'How to play' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button', { name:'Got it' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.goto('/join/bad');
+  await expect(page.getByRole('heading', { name:'Check your invite.' })).toBeVisible();
 });
 
-test.describe('Game Rules', () => {
-  test('should display game rules or instructions', async ({ page }) => {
-    await page.goto('/');
-    
-    // Look for rules/help button
-    const rulesButton = page.getByRole('button', { name: /rules|how to play|help/i });
-    if (await rulesButton.isVisible()) {
-      await rulesButton.click();
-      
-      // Should show rules modal or page
-      const rulesContent = page.getByText(/mafia|roles|objective/i);
-      await expect(rulesContent.first()).toBeVisible();
-    }
-  });
+test('two people join, refresh and keep their seats', async ({ page, browser }) => {
+  const code = await createTable(page);
+  const guest = await browser.newContext();
+  try {
+    const second = await guest.newPage();
+    await second.goto(new URL('/join/' + code, page.url()).href);
+    await second.getByPlaceholder('Display name').fill('Riley');
+    await second.getByRole('button', { name:'Join room' }).click();
+    await expect(second).toHaveURL(/\/lobby\//);
+    await expect(page.getByText('Riley', {exact:true}).first()).toBeVisible();
+    await second.reload();
+    await expect(second.getByText('Morgan', {exact:true}).first()).toBeVisible();
+    expect(await second.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  } finally { await guest.close(); }
 });
 
-test.describe('Responsiveness', () => {
-  test('should work on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.goto('/');
-    
-    // Page should be responsive
-    const createButton = page.getByRole('button', { name: /create/i });
-    await expect(createButton).toBeVisible();
-  });
+test('fullscreen enters and exits, or explains standalone play', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button',{name:'Enter fullscreen'}).click();
+  const help = page.getByRole('dialog',{name:'Fullscreen options'});
+  const exit = page.getByRole('button',{name:'Exit fullscreen'});
+  await expect(help.or(exit)).toBeVisible();
+  if (await help.isVisible()) await help.getByRole('button',{name:'Got it'}).click();
+  else await exit.click();
+  await expect(page.getByRole('button',{name:'Enter fullscreen'})).toBeVisible();
+});
 
-  test('should work on tablet viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 768, height: 1024 });
-    await page.goto('/');
-    
-    const createButton = page.getByRole('button', { name: /create/i });
-    await expect(createButton).toBeVisible();
-  });
+test('five players play the first night, discuss, vote and rematch', async ({page, browser}, info) => {
+  test.skip(info.project.name !== 'chromium', 'Full multi-client match runs once.');
+  test.setTimeout(150000);
+  const code = await createTable(page);
+  const contexts = await Promise.all(Array.from({length:5}, () => browser.newContext()));
+  const names = ['Morgan', 'Rowan', 'Riley', 'Jordan', 'Charlie'];
+  const guests = await Promise.all(contexts.slice(0,4).map(context => context.newPage()));
+  const observer = await contexts[4].newPage();
+  const table = [page, ...guests];
+  try {
+    await Promise.all(guests.map(async (guest, index) => {
+      await guest.goto(new URL('/join/' + code, page.url()).href);
+      await guest.getByPlaceholder('Display name').fill(names[index+1]);
+      await guest.getByRole('button', { name:'Join room' }).click();
+      await expect(guest).toHaveURL(/\/lobby\//);
+    }));
+    await page.getByRole('button', {name:'Start game'}).click();
+    const roles = await Promise.all(table.map(async seat => {
+      await seat.getByRole('button', {name:/Reveal my role|My role/}).click();
+      const card = seat.getByRole('dialog',{name:'Your private role card'});
+      const role = await card.getByRole('heading').innerText();
+      await card.getByRole('button',{name:'Close role card'}).click();
+      return role;
+    }));
+    const mafia = roles.indexOf('Mafia');
+    const doctor = roles.indexOf('Doctor');
+    const detective = roles.indexOf('Detective');
+    expect([mafia,doctor,detective]).not.toContain(-1);
+    await observer.goto(new URL('/join/' + code, page.url()).href);
+    await observer.getByPlaceholder('Display name').fill('Morgan');
+    await observer.getByRole('button', {name:'Join room'}).click();
+    await expect(observer).toHaveURL(/\/game\//);
+    await expect(page.getByText('Morgan (2)', {exact:true})).toBeVisible();
+    async function choose(actor: number, target: number, confirm: string) {
+      const seat = table[actor];
+      await seat.getByRole('radio',{name:new RegExp(names[target])}).check({timeout:25000});
+      await seat.getByRole('button',{name:confirm,exact:true}).click();
+    }
+    await choose(mafia, detective, 'Confirm target');
+    await table[doctor].reload();
+    await choose(doctor, detective, 'Protect player');
+    await choose(detective, mafia, 'Investigate player');
+    await expect(page.locator('[data-phase="DAY_DISCUSSION"]')).toBeVisible();
+    await page.getByRole('textbox',{name:'Message the town'}).fill('Everyone arrived at dawn.');
+    await page.getByRole('button',{name:'Send message'}).click();
+    await expect(table[1].getByRole('log').getByText('Everyone arrived at dawn.')).toBeVisible();
+    await page.getByText('Call an early vote',{exact:true}).click();
+    await page.locator('#nominee').selectOption({index:1});
+    await page.getByRole('button',{name:'Call vote'}).click();
+    await expect(observer.locator('[data-phase="VOTING"]')).toBeVisible();
+    await expect(observer.getByRole('button',{name:'Cast vote',exact:true})).toHaveCount(0);
+    await Promise.all(table.map(async (seat, index) => {
+      if (index === mafia) {
+        await seat.getByRole('radio',{name:/Skip elimination/}).check();
+        await seat.getByRole('button',{name:'Cast vote',exact:true}).click();
+      } else await choose(index, mafia, 'Cast vote');
+    }));
+    await expect(page.getByRole('heading',{name:'The town wins'})).toBeVisible({timeout:20000});
+    await page.getByRole('button',{name:'Return table to lobby'}).click();
+    for (const seat of [...table, observer]) await expect(seat).toHaveURL(/\/lobby\//);
+  } finally { await Promise.all(contexts.map(context => context.close())); }
+});
+
+test('host can fill empty seats with bots and start', async ({page}) => {
+  await createTable(page);
+  const start = page.getByRole('button',{name:'Start game'});
+  await expect(start).toBeDisabled();
+  await page.getByRole('button',{name:'Fill seats with bots'}).click();
+  await expect(page.getByText('Bot',{exact:true})).toHaveCount(4);
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByRole('button',{name:/Reveal my role|My role/})).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});
+
+test('guests can cancel matchmaking and three guests join the same lobby', async ({page,browser}, info) => {
+  test.skip(info.project.name !== 'chromium', 'Multi-client matchmaking runs once.');
+  await page.goto('/matchmaking');
+  await page.getByPlaceholder('Display name').fill('Avery');
+  await page.getByRole('button',{name:'Start search'}).click();
+  await page.getByRole('button',{name:'Cancel search'}).click();
+  await expect(page.getByRole('heading',{name:'Find a game.'})).toBeVisible();
+  const contexts = await Promise.all([browser.newContext(),browser.newContext()]);
+  try {
+    const guests = await Promise.all(contexts.map(context => context.newPage()));
+    for (const [i,guest] of guests.entries()) {
+      await guest.goto(new URL('/matchmaking', page.url()).href);
+      await guest.getByPlaceholder('Display name').fill(['Robin','Drew'][i]);
+      await guest.getByRole('button',{name:'Start search'}).click();
+    }
+    await page.getByRole('button',{name:'Start search'}).click();
+    await expect(page).toHaveURL(/\/lobby\/[A-Z0-9]{6}$/, {timeout:15000});
+    for (const guest of guests) await expect(guest).toHaveURL(page.url());
+  } finally { await Promise.all(contexts.map(context => context.close())); }
 });

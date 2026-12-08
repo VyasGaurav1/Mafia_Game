@@ -4,11 +4,13 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { botService } from './BotService';
+import { chatService } from './ChatService';
 import { GameStateMachine } from './GameStateMachine';
-import { 
-  RoomVisibility, 
-  PlayerStatus, 
-  IRoomSettings, 
+import {
+  RoomVisibility,
+  PlayerStatus,
+  IRoomSettings,
   DEFAULT_ROOM_SETTINGS,
   IPlayerPublic,
   IRoomPublic,
@@ -58,11 +60,12 @@ export class RoomManager {
     hostSocketId: string,
     name: string,
     visibility: RoomVisibility,
-    settings?: Partial<IRoomSettings>
+    settings?: Partial<IRoomSettings>,
+    sessionKey = hostSocketId
   ): Promise<IRoom> {
     // Generate unique room code
     const code = await this.generateRoomCode();
-    
+
     const room: IRoom = {
       _id: uuidv4(),
       code,
@@ -74,12 +77,13 @@ export class RoomManager {
         odId: uuidv4(),
         username: hostUsername,
         socketId: hostSocketId,
+        sessionKey,
         status: PlayerStatus.ALIVE,
         isHost: true,
         isConnected: true,
         joinedAt: new Date()
       }],
-      settings: { ...DEFAULT_ROOM_SETTINGS, ...settings },
+      settings: this.mergeSettings(DEFAULT_ROOM_SETTINGS, settings),
       maxPlayers: 30,
       minPlayers: 3,
       isActive: true,
@@ -108,10 +112,11 @@ export class RoomManager {
     roomCode: string,
     oderId: string,
     username: string,
-    socketId: string
+    socketId: string,
+    sessionKey = socketId
   ): Promise<{ room: IRoom; isReconnect: boolean }> {
     const activeRoom = this.activeRooms.get(roomCode);
-    
+
     if (!activeRoom) {
       throw new Error('Room not found');
     }
@@ -120,15 +125,17 @@ export class RoomManager {
 
     // Check if player is reconnecting
     const existingPlayer = room.players.find(p => p.oderId === oderId);
-    
+
     if (existingPlayer) {
+      if (existingPlayer.left || existingPlayer.sessionKey !== sessionKey) throw new Error('This seat belongs to another session');
+      this.playerRoomMap.set(oderId, roomCode);
       // Reconnection
       existingPlayer.socketId = socketId;
       existingPlayer.isConnected = true;
       // In-memory: no save needed
-      
+
       activeRoom.lastActivity = new Date();
-      
+
       return { room, isReconnect: true };
     }
 
@@ -137,19 +144,24 @@ export class RoomManager {
       throw new Error('Room is full');
     }
 
-    // Check if game has started
-    if (room.gameId) {
-      throw new Error('Game already in progress');
+    if (room.gameId && !room.settings.allowSpectators) {
+      throw new Error('Game already in progress. The host has disabled spectators.');
     }
 
-    // Add new player
+    // A ballot must always identify one seat, even when two players use the same name.
+    const names = new Set(room.players.map(player => player.username.toLowerCase()));
+    let seatName = username;
+    for (let suffix = 2; names.has(seatName.toLowerCase()); suffix++) {
+      seatName = `${username} (${suffix})`;
+    }
     room.players.push({
       oderId,
       odId: uuidv4(),
-      username,
+      username: seatName,
       avatar: 'default',
       socketId,
-      status: PlayerStatus.ALIVE,
+      sessionKey,
+      status: room.gameId ? PlayerStatus.SPECTATING : PlayerStatus.ALIVE,
       isHost: false,
       isConnected: true,
       joinedAt: new Date()
@@ -160,7 +172,7 @@ export class RoomManager {
     this.playerRoomMap.set(oderId, roomCode);
     activeRoom.lastActivity = new Date();
 
-    gameLogger.playerJoined(roomCode, oderId, username);
+    gameLogger.playerJoined(roomCode, oderId, seatName);
 
     return { room, isReconnect: false };
   }
@@ -174,36 +186,22 @@ export class RoomManager {
 
     const room = activeRoom.room;
     const playerIndex = room.players.findIndex(p => p.oderId === oderId);
-    
+
     if (playerIndex === -1) return;
 
     const player = room.players[playerIndex];
     const wasHost = player.isHost;
 
-    // If game is in progress, mark as disconnected instead of removing
-    if (room.gameId) {
-      player.isConnected = false;
-      // In-memory: no save needed
-    } else {
-      // Remove player if game hasn't started
+    player.isConnected = false;
+    player.left = true;
+    if (!room.gameId || player.status === PlayerStatus.SPECTATING) {
       room.players.splice(playerIndex, 1);
-
-      // If host left, assign new host
-      if (wasHost && room.players.length > 0) {
-        room.players[0].isHost = true;
-        room.hostId = room.players[0].oderId;
-      }
-
-      // If no players left, deactivate room
-      if (room.players.length === 0) {
-        room.isActive = false;
-        this.activeRooms.delete(roomCode);
-      }
-
-      // In-memory: no save needed
+      if (botService.getBotState(oderId)) botService.removeBot(oderId);
     }
-
-    this.playerRoomMap.delete(oderId);
+    if (wasHost) this.transferHost(room);
+    if (this.playerRoomMap.get(oderId) === roomCode) this.playerRoomMap.delete(oderId);
+    activeRoom.gameEngine?.handlePlayerLeave(oderId);
+    if (!room.players.some(p => !p.left && !botService.getBotState(p.oderId))) this.discardRoom(roomCode);
     gameLogger.playerLeft(roomCode, oderId);
   }
 
@@ -237,6 +235,7 @@ export class RoomManager {
     }
 
     room.players.splice(playerIndex, 1);
+    if (botService.getBotState(targetId)) botService.removeBot(targetId);
     // In-memory: no save needed
 
     this.playerRoomMap.delete(targetId);
@@ -246,8 +245,8 @@ export class RoomManager {
    * Update room settings (host only)
    */
   async updateSettings(
-    roomCode: string, 
-    hostId: string, 
+    roomCode: string,
+    hostId: string,
     settings: Partial<IRoomSettings>
   ): Promise<IRoom> {
     const activeRoom = this.activeRooms.get(roomCode);
@@ -266,17 +265,72 @@ export class RoomManager {
     }
 
     // Merge settings
-    room.settings = {
-      ...room.settings,
-      ...settings,
-      timers: {
-        ...room.settings.timers,
-        ...(settings.timers || {})
-      }
-    };
+    room.settings = this.mergeSettings(room.settings, settings);
 
     // In-memory: no save needed
     return room;
+  }
+
+  private mergeSettings(current: IRoomSettings, patch?: Partial<IRoomSettings>): IRoomSettings {
+    const timers = { ...current.timers };
+    for (const key of Object.keys(timers) as Array<keyof typeof timers>) {
+      const value = patch?.timers?.[key];
+      if (value !== undefined) {
+        if (!Number.isInteger(value) || value < 1 || value > 600) throw new Error('Timers must be between 1 and 600 seconds');
+        timers[key] = value;
+      }
+    }
+    if (patch?.tieBreaker && !['random', 'revote', 'no_elimination'].includes(patch.tieBreaker)) throw new Error('Invalid tie rule');
+    return { ...current, ...patch, timers };
+  }
+
+  private transferHost(room: IRoom) {
+    const humans = room.players.filter(p => !p.left && !botService.getBotState(p.oderId));
+    const successor = humans.find(p => p.isConnected) || humans[0];
+    room.hostId = successor?.oderId ?? '';
+    room.players.forEach(p => { p.isHost = p.oderId === room.hostId; });
+  }
+
+  async addBots(roomCode: string, hostId: string) {
+    const room = this.getRoom(roomCode);
+    if (!room || room.hostId !== hostId || room.gameId) throw new Error('Only the lobby host can add bots');
+    while (!room.gameId && room.players.length < room.maxPlayers && room.players.filter(p => p.isConnected).length < 5) {
+      const bot = botService.createBot();
+      await this.joinRoom(roomCode, bot.oderId, bot.username, bot.socketId);
+    }
+    return room;
+  }
+
+  rematch(roomCode: string, hostId: string) {
+    const active = this.activeRooms.get(roomCode);
+    if (!active || active.room.hostId !== hostId || active.gameEngine?.getState()?.phase !== GamePhase.GAME_OVER)
+      throw new Error('Only the host can reopen a finished table');
+    const room = active.room;
+    active.gameEngine.destroy();
+    active.gameEngine = null;
+    room.gameId = undefined;
+    room.isActive = true;
+    chatService.clearRoom(roomCode);
+    room.players = room.players.filter(p => !p.left);
+    room.players.forEach(p => {
+      p.status = PlayerStatus.ALIVE;
+      delete p.role;
+      delete p.team;
+    });
+    active.lastActivity = new Date();
+    return room;
+  }
+
+  private discardRoom(roomCode: string) {
+    const active = this.activeRooms.get(roomCode);
+    if (!active) return;
+    active.gameEngine?.destroy();
+    for (const player of active.room.players) {
+      if (this.playerRoomMap.get(player.oderId) === roomCode) this.playerRoomMap.delete(player.oderId);
+      if (botService.getBotState(player.oderId)) botService.removeBot(player.oderId);
+    }
+    chatService.clearRoom(roomCode);
+    this.activeRooms.delete(roomCode);
   }
 
   /**
@@ -318,6 +372,7 @@ export class RoomManager {
       throw new Error('Only the host can start the game');
     }
 
+    if (room.gameId || activeRoom.gameEngine) throw new Error('Game already started');
     // Check player count
     const connectedPlayers = room.players.filter(p => p.isConnected);
     if (connectedPlayers.length < room.minPlayers) {
@@ -329,6 +384,10 @@ export class RoomManager {
     }
 
     // Create game engine
+    for (const player of room.players.filter(p => !p.isConnected)) {
+      if (this.playerRoomMap.get(player.oderId) === roomCode) this.playerRoomMap.delete(player.oderId);
+    }
+    room.players = connectedPlayers;
     const gameEngine = new GameStateMachine();
     await gameEngine.initializeGame(room);
 
@@ -369,7 +428,7 @@ export class RoomManager {
 
     this.activeRooms.forEach((activeRoom) => {
       const room = activeRoom.room;
-      if (room.visibility === RoomVisibility.PUBLIC && room.isActive && !room.gameId) {
+      if (room.visibility === RoomVisibility.PUBLIC && room.isActive && !room.gameId && room.players.length < room.maxPlayers && room.players.some(p => p.isConnected && !botService.getBotState(p.oderId))) {
         rooms.push(this.toPublicRoom(room));
       }
     });
@@ -415,8 +474,8 @@ export class RoomManager {
       isHost: player.isHost,
       isConnected: player.isConnected,
       // Only reveal role in certain conditions
-      role: gameState?.phase === GamePhase.GAME_OVER || player.status === PlayerStatus.DEAD 
-        ? player.role 
+      role: gameState?.phase === GamePhase.GAME_OVER || (room.settings.revealRolesOnDeath && player.status === PlayerStatus.DEAD)
+        ? player.role
         : undefined
     };
   }
@@ -449,23 +508,10 @@ export class RoomManager {
 
     for (const [code, activeRoom] of this.activeRooms.entries()) {
       const timeSinceActivity = now.getTime() - activeRoom.lastActivity.getTime();
-      
-      if (timeSinceActivity > timeout && !activeRoom.room.gameId) {
-        // Deactivate room
-        activeRoom.room.isActive = false;
-        // In-memory: no save needed
-        
-        // Cleanup game engine if exists
-        activeRoom.gameEngine?.destroy();
-        
-        // Remove from active rooms
-        this.activeRooms.delete(code);
-        
-        // Remove player mappings
-        activeRoom.room.players.forEach(p => {
-          this.playerRoomMap.delete(p.oderId);
-        });
 
+      const hasConnectedHumans = activeRoom.room.players.some(p => p.isConnected && !botService.getBotState(p.oderId));
+      if (timeSinceActivity > timeout && !hasConnectedHumans) {
+        this.discardRoom(code);
         logger.info(`Cleaned up inactive room: ${code}`);
       }
     }
@@ -478,11 +524,11 @@ export class RoomManager {
     // Find the room with this socket
     for (const [code, activeRoom] of this.activeRooms.entries()) {
       const player = activeRoom.room.players.find(p => p.socketId === socketId);
-      
+
       if (player) {
         player.isConnected = false;
-        // In-memory: no save needed
-        
+        activeRoom.lastActivity = new Date();
+
         return { roomCode: code, oderId: player.oderId };
       }
     }
@@ -490,16 +536,23 @@ export class RoomManager {
     return null;
   }
 
+  async releaseDisconnectedLobbySeat(code: string, socketId: string) {
+    const room = this.getRoom(code);
+    const player = room?.players.find(p => p.socketId === socketId && !p.isConnected && !p.left);
+    if (!room || !player) return;
+    if (!room.gameId) await this.leaveRoom(code, player.oderId);
+    else if (player.isHost) this.transferHost(room);
+    return this.getRoom(code);
+  }
+
   /**
    * Shutdown cleanup
    */
   destroy(): void {
     clearInterval(this.cleanupInterval);
-    
-    this.activeRooms.forEach((activeRoom) => {
-      activeRoom.gameEngine?.destroy();
-    });
-    
+
+    for (const code of this.activeRooms.keys()) this.discardRoom(code);
+
     this.activeRooms.clear();
     this.playerRoomMap.clear();
   }

@@ -116,6 +116,9 @@ interface GameStore {
   setError: (error: string | null) => void;
   
   // Utility
+  resetMatch: (room: IRoom | null) => void;
+  voteCandidates: string[];
+  setVoteCandidates: (ids: string[]) => void;
   clearGame: () => void;
   isAlive: () => boolean;
   isHost: () => boolean;
@@ -166,7 +169,7 @@ export const useGameStore = create<GameStore>()(
       
       // Game state
       gameState: null,
-      setGameState: (gameState) => set({ gameState }),
+      setGameState: (gameState) => set(gameState ? { gameState, currentPhase: gameState.phase, dayNumber: gameState.dayNumber, timer: gameState.currentTimer } : { gameState }),
       
       // Player role
       myRole: null,
@@ -181,7 +184,11 @@ export const useGameStore = create<GameStore>()(
       roleTimer: null,
       roleTimerFor: null,
       setPhase: (phase) => set({ 
+        ...(phase === GamePhase.NIGHT ? { mafiaVotes: {}, nightResult: null, voteResult: null } : {}),
         currentPhase: phase,
+        validTargets: [],
+        roleTimer: null,
+        roleTimerFor: null,
         hasActed: false,
         selectedTarget: null,
         actionRequired: false
@@ -300,8 +307,12 @@ export const useGameStore = create<GameStore>()(
       setError: (error) => set({ error }),
       
       // Utility
-      clearGame: () => set({
-        room: null,
+      voteCandidates: [],
+      setVoteCandidates: (voteCandidates) => set({ voteCandidates }),
+      clearGame: () => { get().resetMatch(null); },
+      resetMatch: (room) => set({
+        voteCandidates: [],
+        room,
         gameState: null,
         myRole: null,
         myTeam: null,
