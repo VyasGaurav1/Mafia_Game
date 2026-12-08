@@ -62,7 +62,7 @@ export default function Lobby() {
     finally { setBusy(''); }
   }
 
-  return <EntryShell home={false} tools={<>
+  return <EntryShell home={false} room tools={<>
     {host && <button className="entry-nav-action" onClick={() => setDialog('settings')}><FaCog /><span>Settings</span></button>}
     <button className="entry-nav-action" onClick={() => setDialog('leave')}><FaDoorOpen /><span>Leave</span></button>
   </>}>

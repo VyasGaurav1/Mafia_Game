@@ -42,17 +42,7 @@
 .match-scene-art::before, .match-scene-art::after { content: ''; position: absolute; inset: 0; }
 .match-scene-art::before { background: url('/images/town.webp') 68% 52% / cover; mix-blend-mode: luminosity; opacity: .86; }
 .match-scene-art::after { background: linear-gradient(95deg, rgba(16,16,20,.97), rgba(16,16,20,.83) 34%, rgba(16,16,20,.10) 84%), linear-gradient(0deg, rgba(16,16,20,.56), transparent 58%); }
-.match-phase[data-phase="DAY_DISCUSSION"] .match-scene-art::before { opacity: .98; background-position-y: 40%; }
-.match-phase[data-phase="NIGHT"] .match-scene-art::before { opacity: .65; }
 .match-phase-content { max-width: 660px; align-self: center; animation: match-phase-in .32s ease-out; }
-.match-scene-card {
-  position: absolute; z-index: -1; right: 16%; top: 15%; height: 72%; aspect-ratio: 5/7;
-  display: grid; place-items: center; transform: rotate(9deg);
-  color: var(--phase-ink); background: linear-gradient(155deg, #1b1c22b8, #17161bd9);
-  border: 1px solid var(--phase-ink); outline: 1px solid #dfcdae66; outline-offset: -5px;
-  border-radius: 6px; box-shadow: 4px 7px 12px #09090c66;
-}
-.match-scene-card svg { width: 46%; height: auto; }
 .match-waiting h1 { font: 500 clamp(30px, 5vw, 48px)/1.1 Georgia, serif; margin: 8px 0 12px; }
 .match-shell h1, .match-shell h2, .match-shell p { margin: 0; }
 .match-phase h1, .match-role-card h2 {
@@ -162,7 +152,6 @@
   .match-people { grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr)); }
   .match-chat-log { height: 220px; }
   .match-phase .match-phase-content { align-self: auto; }
-  .match-scene-card { right: 4%; top: auto; bottom: 11%; height: 42%; opacity: .5; transform: rotate(9deg); }
   .match-phase-content { max-width: 79%; }
   .match-phase-content > p:last-child { max-width: 30ch; }
 }
@@ -184,4 +173,157 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .match-phase-content { animation: none; }
+}
+/* The room has its own light and skyline throughout the phase. */
+.match-shell {
+  --phase-art: url('/images/town.webp');
+  --phase-position: 60% 48%;
+  --phase-vignette: #110d17;
+  --phase-haze: #80634c45;
+  --phase-curtain-duration: 1.65s;
+  --match-decelerate: cubic-bezier(.23, 1, .32, 1);
+  position: relative;
+  isolation: isolate;
+}
+
+.match-shell[data-room-phase="NIGHT"],
+.match-shell[data-room-phase="DETECTIVE_ACTION"],
+.match-shell[data-room-phase="BODYGUARD_ACTION"],
+.match-shell[data-room-phase="VIGILANTE_ACTION"] {
+  --phase-art: url('/images/phase-night.webp');
+  --phase-position: 52% 40%;
+  --phase-vignette: #080d20;
+  --panel: #141a29ed;
+  --line: #405377;
+}
+.match-shell[data-room-phase="DETECTIVE_ACTION"] { --phase-art: url('/images/phase-detective.webp');
+  --phase-position: 58% 43%;
+  --phase-haze: #3c95c880;
+  --phase-vignette: #0a1b31; }
+.match-shell[data-room-phase="BODYGUARD_ACTION"] { --phase-haze: #3eada66b; --phase-vignette: #071d26; }
+.match-shell[data-room-phase="VIGILANTE_ACTION"] { --phase-haze: #b56c357d; --phase-vignette: #20120e; }
+.match-shell[data-room-phase="MAFIA_ACTION"],
+.match-shell[data-room-phase="DON_ACTION"] {
+  --phase-art: url('/images/mafia-entrance.webp');
+  --phase-position: 71% 42%;
+  --phase-vignette: #1e0810;
+  --phase-haze: #a8293770;
+  --panel: #21131cee;
+  --line: #65404a;
+}
+.match-shell[data-room-phase="DON_ACTION"] { --phase-vignette: #200f2d; --phase-haze: #74398d88; }
+.match-shell[data-room-phase="DOCTOR_ACTION"] {
+  --phase-art: url('/images/phase-doctor.webp');
+  --phase-position: 60% 45%;
+  --phase-vignette: #081b18;
+  --phase-haze: #32af8b55;
+  --panel: #14241fee;
+  --line: #3a6658;
+}
+.match-shell[data-room-phase="DAY_DISCUSSION"],
+.match-shell[data-room-phase="VOTING"] {
+  --phase-art: url('/images/phase-day.webp');
+  --phase-position: 55% 47%;
+  --phase-vignette: #242330;
+  --phase-haze: #eec17c4d;
+  --panel: #2b272aec;
+  --line: #6c5d56;
+}
+.match-shell[data-room-phase="VOTING"],
+.match-shell[data-room-phase="RESOLUTION"] {
+  --phase-art: url('/images/phase-ballot.webp');
+  --phase-position: 52% 45%;
+  --phase-haze: #d3975780;
+  --phase-vignette: #2b1717;
+}
+.match-shell[data-room-phase="RESOLUTION"] { --phase-vignette: #1b1528; --phase-haze: #8f76ab66; }
+.match-shell[data-room-phase="GAME_OVER"] { --phase-vignette: #1e120e; --phase-haze: #c0865055; }
+
+.match-atmosphere { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; background: var(--sky); }
+.match-world-art {
+  position: absolute; inset: 0;
+  background: var(--phase-art) var(--phase-position) / cover no-repeat;
+  animation: match-world-arrive .9s var(--match-decelerate) both;
+}
+.match-atmosphere::after {
+  content: ''; position: absolute; inset: 0;
+  background:
+    linear-gradient(0deg, var(--phase-vignette) 4%, transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--phase-vignette) 87%, transparent), transparent 43%),
+    radial-gradient(ellipse at 70% 24%, var(--phase-haze), transparent 68%);
+}
+.match-frame { position: relative; }
+.match-identity > span {
+  padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: color-mix(in srgb, var(--phase-vignette) 88%, #15131b);
+}
+.match-phase {
+  min-height: clamp(174px, 24vh, 245px);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--phase-vignette) 95%, transparent) 12%,
+    color-mix(in srgb, var(--phase-vignette) 73%, transparent) 48%, transparent 91%);
+  border-color: color-mix(in srgb, var(--phase-ink) 46%, transparent);
+}
+.match-phase h1, .match-phase-title strong, .match-role-card h2 {
+  font-family: Cinzel, Georgia, serif;
+  letter-spacing: -.03em;
+}
+.match-phase-curtain {
+  position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; text-align: center; padding: 24px;
+  background:
+    radial-gradient(ellipse at center, color-mix(in srgb, var(--phase-vignette) 54%, transparent), var(--phase-vignette)),
+    var(--phase-art) var(--phase-position) / cover no-repeat;
+  pointer-events: none;
+  animation: match-curtain var(--phase-curtain-duration) ease-out both;
+}
+.match-shell[data-room-phase="DAY_DISCUSSION"] .match-phase-curtain {
+  background:
+    radial-gradient(ellipse at center, #2b241aad, #6a482126 76%),
+    var(--phase-art) var(--phase-position) / cover no-repeat;
+}
+.match-phase-title {
+  display: grid; justify-items: center; gap: 12px;
+  color: #fff6e8; text-shadow: 0 3px 22px #040306;
+  animation: match-title-arrive .6s var(--match-decelerate) both;
+}
+.match-phase-title svg { width: clamp(40px, 10vw, 90px); height: auto; color: var(--phase-ink); }
+.match-phase-title p { color: var(--phase-ink); font-weight: 700; letter-spacing: .21em; text-transform: uppercase; }
+.match-phase-title strong { font-size: clamp(36px, 8vw, 84px); line-height: 1.07; text-wrap: balance; }
+.match-phase-title span { font-size: clamp(16px, 2.5vw, 25px); }
+html:has(.match-dialog[open]) { overflow: hidden; }
+.match-attention {
+  width: min(560px, calc(100% - 26px)); max-height: calc(100dvh - max(28px, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+  border-color: var(--phase-ink); background: var(--panel);
+  overscroll-behavior: contain; box-shadow: 0 25px 90px #07050ac7;
+}
+.match-attention[open] { animation: match-dialog-arrive .28s var(--match-decelerate) both; }
+.match-attention::backdrop {
+  background:
+    linear-gradient(0deg, var(--phase-vignette), color-mix(in srgb, var(--phase-vignette) 68%, transparent) 65%),
+    var(--phase-art) var(--phase-position) / cover no-repeat;
+  animation: match-backdrop-arrive .28s ease-out both;
+}
+.match-attention-bar {
+  position: sticky; z-index: 1; top: 0; display: flex; justify-content: space-between; align-items: center;
+  gap: 10px; padding: 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.match-attention-bar .match-clock { position: static; }
+.match-attention-bar .match-tool { margin-left: auto; }
+.match-attention > .match-panel { border: 0; border-radius: 0; border-top: 0; background: transparent; }
+.match-attention-reopen { justify-self: start; border-color: var(--phase-ink); }
+
+@keyframes match-world-arrive {
+  from { opacity: .25; transform: scale(1.035); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes match-curtain {
+  0% { opacity: 0; visibility: visible; }
+  14%, 60% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+@keyframes match-title-arrive { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes match-dialog-arrive { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes match-backdrop-arrive { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .match-phase-curtain { display: none; }
+  .match-world-art, .match-attention[open], .match-attention::backdrop { animation: none; }
 }

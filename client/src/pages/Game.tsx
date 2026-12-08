@@ -1,16 +1,17 @@
-import { CSSProperties, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FiCheckCircle, FiFileText, FiLock, FiWifiOff, FiX } from 'react-icons/fi';
 import { useGameStore } from '@/store/gameStore';
 import { socketService } from '@/services/socketService';
 import { GamePhase, IPlayer, PlayerStatus, Role, Team } from '@/types';
 import GameHeader from '@/components/game/GameHeader';
-import PhaseBanner, { getScene } from '@/components/game/PhaseBanner';
+import PhaseBanner, { PhaseAtmosphere, sceneStyle } from '@/components/game/PhaseBanner';
 import PlayerGrid from '@/components/game/PlayerGrid';
 import ChatPanel from '@/components/game/ChatPanel';
 import RoleReveal from '@/components/game/RoleReveal';
 import VotingPanel from '@/components/game/VotingPanel';
 import GameEndScreen from '@/components/game/GameEndScreen';
+import AttentionDialog from '@/components/game/AttentionDialog';
 import ActionPrompt from '@/components/game/ActionPrompt';
 import NightResultBanner from '@/components/game/NightResultBanner';
 import '@/components/game/match.css';
@@ -35,6 +36,12 @@ export default function Game() {
   const navigate = useNavigate();
   const leaveDialog = useRef<HTMLDialogElement>(null);
   const [returning, setReturning] = useState(false);
+  useEffect(() => {
+    for (const scene of ['phase-day', 'phase-night', 'phase-doctor', 'phase-detective', 'phase-ballot', 'mafia-entrance']) {
+      const art = new Image();
+      art.src = `/images/${scene}.webp`;
+    }
+  }, []);
   const {
     user, room, myRole, myTeam, teammates, currentPhase, dayNumber, timer, connectionStatus,
     actionRequired, validTargets, hasActed, nightResult, investigationResult, donResult,
@@ -89,7 +96,8 @@ export default function Game() {
   }
 
   return (
-    <div className="match-shell" style={{ '--phase-ink': getScene(currentPhase).accent } as CSSProperties}>
+    <div className="match-shell" data-room-phase={currentPhase} style={sceneStyle(currentPhase)}>
+      <PhaseAtmosphere key={`${dayNumber}-${currentPhase}`} phase={currentPhase} day={dayNumber} />
       <div className="match-frame">
         <GameHeader roomCode={room.code} onLeave={() => gameEnded ? leave() : leaveDialog.current?.showModal()} />
         {!connected && <p role="status" className="match-network"><FiWifiOff /> Reconnecting to the table…</p>}
@@ -113,22 +121,30 @@ export default function Game() {
             <div className="match-layout">
               <div className="match-main-column">
                 {opening && roleCard}
-                {nightTurn && connected && <ActionPrompt key={`${dayNumber}-${currentPhase}`} phase={currentPhase}
-                  targets={alivePlayers.filter(p => validTargets.includes(p.oderId))} currentUserId={user.oderId}
-                  onConfirm={id => socketService.performNightAction(room.code, id)} />}
+                {nightTurn && connected && <AttentionDialog key={`${dayNumber}-${currentPhase}`}
+                  label="Your private night action" reopenLabel="Open my night action" timer={timer}>
+                  <ActionPrompt phase={currentPhase} targets={alivePlayers.filter(p => validTargets.includes(p.oderId))}
+                    currentUserId={user.oderId} onConfirm={id => socketService.performNightAction(room.code, id)} />
+                </AttentionDialog>}
                 {hasActed && !voting && <p className="match-note" role="status"><FiCheckCircle /> Your action is in.</p>}
                 {currentPhase === GamePhase.MAFIA_ACTION && alive && myTeam === Team.MAFIA && Object.keys(mafiaVotes).length > 0 &&
                   <section className="match-panel"><p className="match-kicker"><FiLock /> Mafia choices</p>
                     <ul>{Object.entries(mafiaVotes).map(([id, target]) => <li key={id}>{nameOf(id)} chose {nameOf(target)}.</li>)}</ul>
                   </section>}
                 {privateResult && <p className="match-note" role="status"><FiLock /><span><strong>Private finding</strong> {privateResult}</span></p>}
-                {discussion && nightResult && <NightResultBanner result={nightResult} players={room.players} />}
+                {discussion && nightResult && <AttentionDialog key={`dawn-${dayNumber}`} label="Dawn report"
+                  reopenLabel="Read the dawn report" timer={timer}>
+                  <NightResultBanner result={nightResult} players={room.players} />
+                </AttentionDialog>}
                 {voting && <VotingPanel players={alivePlayers} candidates={voteCandidates} votes={votes} hasVoted={hasVoted}
-                  currentUserId={user.oderId} canVote={alive && connected} onVote={id => socketService.castVote(room.code, id)} />}
-                {currentPhase === GamePhase.RESOLUTION && voteResult && <section className="match-panel match-report" role="status">
-                  <p className="match-kicker"><FiFileText /> Ballot result</p>
-                  <h2>{voteResult.eliminatedId ? `${nameOf(voteResult.eliminatedId)} was eliminated.` : 'No one was eliminated.'}</h2>
-                </section>}
+                  currentUserId={user.oderId} canVote={alive && connected} timer={timer} onVote={id => socketService.castVote(room.code, id)} />}
+                {currentPhase === GamePhase.RESOLUTION && voteResult &&
+                  <AttentionDialog label="Ballot result" reopenLabel="See the verdict" timer={timer}>
+                    <section className="match-panel match-report">
+                      <p className="match-kicker"><FiFileText /> Ballot result</p>
+                      <h2>{voteResult.eliminatedId ? `${nameOf(voteResult.eliminatedId)} was eliminated.` : 'No one was eliminated.'}</h2>
+                    </section>
+                  </AttentionDialog>}
                 {discussion ? chat : roster}
                 {discussion && alive && connected && <EarlyVote players={alivePlayers.filter(p => p.oderId !== user.oderId)}
                   onRequest={id => socketService.requestRemovalVote(room.code, id)} />}

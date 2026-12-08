@@ -172,3 +172,15 @@
 @media(prefers-reduced-motion: reduce) {
   .entry-shell *, .entry-shell *::before { animation: none !important; transition: none !important; }
 }
+
+.entry-room {
+  background:
+    linear-gradient(0deg, #121017 4%, #17111be8 37%, #1810187d 100%),
+    url('/images/mafia-entrance.webp') 66% center / cover fixed, #151018;
+  --line: #54404a;
+}
+.entry-room .entry-nav { background: #171219e8; }
+.entry-room .entry-lobby-title { background: transparent; border-color: #8b604f; }
+.entry-room .entry-lobby-title::before { background: linear-gradient(90deg, #1b111bf0, #23141db3 53%, transparent); }
+.entry-room .entry-lobby-title h1 { font-family: Cinzel, Georgia, serif; }
+.entry-room .entry-panel { background: #221920ef; }

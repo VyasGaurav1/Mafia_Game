@@ -80,16 +80,33 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
     await observer.getByRole('button', {name:'Join room'}).click();
     await expect(observer).toHaveURL(/\/game\//);
     await expect(page.getByText('Morgan (2)', {exact:true})).toBeVisible();
-    async function choose(actor: number, target: number, confirm: string) {
+    async function choose(actor: number, target: number, confirm: string, dialogName = 'Your private night action') {
       const seat = table[actor];
-      await seat.getByRole('radio',{name:new RegExp(names[target])}).check({timeout:25000});
-      await seat.getByRole('button',{name:confirm,exact:true}).click();
+      const dialog = seat.getByRole('dialog', {name:dialogName});
+      await dialog.getByRole('radio',{name:new RegExp(names[target])}).check({timeout:25000});
+      await dialog.getByRole('button',{name:confirm,exact:true}).click();
     }
+    const mafiaPrompt = table[mafia].getByRole('dialog',{name:'Your private night action'});
+    await expect(mafiaPrompt).toBeVisible({timeout:25000});
+    await expect(mafiaPrompt.getByRole('timer')).toBeVisible();
+    await mafiaPrompt.getByRole('radio',{name:new RegExp(names[detective])}).check();
+    await mafiaPrompt.getByRole('button',{name:'Back to table'}).click();
+    await expect(mafiaPrompt).toHaveCount(0);
+    await table[mafia].getByRole('button',{name:'Open my night action'}).click();
+    await expect(mafiaPrompt.getByRole('radio',{name:new RegExp(names[detective])})).toBeChecked();
     await choose(mafia, detective, 'Confirm target');
+    await table[doctor].setViewportSize({ width: 390, height: 664 });
     await table[doctor].reload();
+    const doctorPrompt = table[doctor].getByRole('dialog',{name:'Your private night action'});
+    await expect(doctorPrompt).toBeVisible();
+    expect(await doctorPrompt.evaluate(element => element.getBoundingClientRect().width < innerWidth)).toBeTruthy();
     await choose(doctor, detective, 'Protect player');
     await choose(detective, mafia, 'Investigate player');
     await expect(page.locator('[data-phase="DAY_DISCUSSION"]')).toBeVisible();
+    const dawn = page.getByRole('dialog',{name:'Dawn report'});
+    await expect(dawn.getByRole('heading',{name:'Everyone survived the night.'})).toBeVisible();
+    await Promise.all(table.map(seat => seat.getByRole('dialog',{name:'Dawn report'})
+      .getByRole('button',{name:'Back to table'}).click()));
     await page.getByRole('textbox',{name:'Message the town'}).fill('Everyone arrived at dawn.');
     await page.getByRole('button',{name:'Send message'}).click();
     await expect(table[1].getByRole('log').getByText('Everyone arrived at dawn.')).toBeVisible();
@@ -102,7 +119,7 @@ test('five players play the first night, discuss, vote and rematch', async ({pag
       if (index === mafia) {
         await seat.getByRole('radio',{name:/Skip elimination/}).check();
         await seat.getByRole('button',{name:'Cast vote',exact:true}).click();
-      } else await choose(index, mafia, 'Cast vote');
+      } else await choose(index, mafia, 'Cast vote', 'Town ballot');
     }));
     await expect(page.getByRole('heading',{name:'The town wins'})).toBeVisible({timeout:20000});
     await page.getByRole('button',{name:'Return table to lobby'}).click();
