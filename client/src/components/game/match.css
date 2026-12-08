@@ -367,3 +367,12 @@ html:has(.match-dialog[open]) { overflow: hidden; }
   .match-verdict-mark { animation: none; }
   .match-action-confirm:active:enabled { transform: none; }
 }
+
+.match-practice-restart {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}

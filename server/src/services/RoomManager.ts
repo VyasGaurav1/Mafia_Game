@@ -303,9 +303,13 @@ export class RoomManager {
 
   rematch(roomCode: string, hostId: string) {
     const active = this.activeRooms.get(roomCode);
-    if (!active || active.room.hostId !== hostId || active.gameEngine?.getState()?.phase !== GamePhase.GAME_OVER)
-      throw new Error('Only the host can reopen a finished table');
+    if (!active?.gameEngine || active.room.hostId !== hostId) throw new Error('Only the host can reopen the table');
     const room = active.room;
+    const humans = room.players.filter(player => !player.left && !botService.getBotState(player.oderId));
+    const canRestartPractice = humans.length === 1 && humans[0].oderId === hostId && humans[0].status === PlayerStatus.DEAD;
+    if (active.gameEngine.getState()?.phase !== GamePhase.GAME_OVER && !canRestartPractice) {
+      throw new Error('You can reopen a finished match or restart solo practice after elimination.');
+    }
     active.gameEngine.destroy();
     active.gameEngine = null;
     room.gameId = undefined;

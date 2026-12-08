@@ -139,6 +139,7 @@ test('host can fill seats with bots and reveal a role with reduced motion', asyn
   await expect(start).toBeDisabled();
   await page.getByRole('button',{name:'Fill seats with bots'}).click();
   await expect(page.getByText('Bot',{exact:true})).toHaveCount(4);
+  await expect(page.getByText('In solo practice', {exact:false})).toBeVisible();
   await expect(start).toBeEnabled();
   await start.click();
   const card = page.getByRole('dialog',{name:'Your private role card'});

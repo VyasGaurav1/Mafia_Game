@@ -46,11 +46,16 @@ export class GameStateMachine extends EventEmitter {
   private usedShot = new Set<string>();
   private investigations = new Map<string, Investigation>();
   private nightDeadline = 0;
+  private nightNumber = 0;
+  private practicePlayerId?: string;
 
   async initializeGame(room: IRoom) {
     this.room = room;
     this.timers = { ...DEFAULT_TIMER_SETTINGS, ...room.settings.timers };
     const seats = room.players.filter(p => p.isConnected);
+    const humans = seats.filter(seat => !botService.getBotState(seat.oderId));
+    this.practicePlayerId = humans.length === 1 && seats.length > 1 ? humans[0].oderId : undefined;
+    this.nightNumber = 0;
     const distribution = RoleDistributionService.assignRoles(seats.length, {
       ...room.settings, enableChaosRoles: false,
       enableDetective: room.settings.enableDetective !== false, enableDoctor: room.settings.enableDoctor !== false
@@ -111,6 +116,7 @@ export class GameStateMachine extends EventEmitter {
   private startNight() {
     const state = this.state!;
     state.dayNumber++;
+    this.nightNumber++;
     state.eliminatedToday = undefined;
     state.lastNightResult = undefined;
     state.votes.clear();
@@ -134,12 +140,18 @@ export class GameStateMachine extends EventEmitter {
     return role === turn.role && !(role === Role.VIGILANTE && this.usedShot.has(id));
   }
 
+  private practiceProtection(actorId: string, targetId: string, opening: boolean): boolean {
+    return opening && targetId === this.practicePlayerId && Boolean(botService.getBotState(actorId));
+  }
+
   getActionPrompt(id: string) {
     const state = this.state;
     const turn = this.turns[this.turnIndex - 1];
     if (!state || !turn || turn.phase !== state.phase || !this.canAct(id, turn) ||
         this.actions.get(turn.action)?.has(id)) return;
+    const lethal = turn.action === ActionType.MAFIA_KILL || turn.action === ActionType.VIGILANTE_KILL;
     const validTargets = state.alivePlayers.filter(target => {
+      if (lethal && this.practiceProtection(id, target, this.nightNumber === 1)) return false;
       if (turn.role === Role.DOCTOR) return target !== id || this.lastSelfSave.get(id) !== state.dayNumber - 1;
       if (turn.role === Role.MAFIA || turn.role === Role.DON_MAFIA) return state.teamAssignments.get(target) !== Team.MAFIA;
       return target !== id;
@@ -264,8 +276,14 @@ export class GameStateMachine extends EventEmitter {
     this.enterPhase(GamePhase.VOTING, this.timers.voting, () => this.resolveVote());
     this.emit('vote:started', { timer: state.currentTimer, candidates });
     for (const id of state.alivePlayers.filter(id => botService.getBotState(id))) {
-      void botService.decideVote(id, candidates.filter(target => target !== id && target !== 'SKIP'), new Map(), state).then(decision => {
-        if (this.state?.phase === GamePhase.VOTING) this.scheduleBot(decision.delay, () => this.processVote(id, decision.targetId ?? (candidates.includes('SKIP') ? 'SKIP' : candidates[0])));
+      const eligible = candidates.filter(target =>
+        target !== id && target !== 'SKIP' && !this.practiceProtection(id, target, state.dayNumber === 1)
+      );
+      void botService.decideVote(id, eligible, new Map(), state).then(decision => {
+        const target = decision.targetId ?? (candidates.includes('SKIP') ? 'SKIP' : undefined);
+        if (target && this.state?.phase === GamePhase.VOTING) {
+          this.scheduleBot(decision.delay, () => this.processVote(id, target));
+        }
       });
     }
   }
@@ -273,7 +291,8 @@ export class GameStateMachine extends EventEmitter {
   processVote(id: string, target: string) {
     const state = this.state;
     if (!state || state.phase !== GamePhase.VOTING || !state.alivePlayers.includes(id) ||
-        state.votes.has(id) || !state.candidates.includes(target) || (target !== 'SKIP' && !state.alivePlayers.includes(target))) return false;
+        state.votes.has(id) || !state.candidates.includes(target) || (target !== 'SKIP' && !state.alivePlayers.includes(target)) ||
+        this.practiceProtection(id, target, state.dayNumber === 1)) return false;
     state.votes.set(id, target);
     this.emit('vote:update', this.voteCounts());
     if (state.alivePlayers.every(player => state.votes.has(player))) this.resolveVote();

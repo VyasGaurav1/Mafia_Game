@@ -59,6 +59,8 @@ export default function Game() {
 
   const me = room.players.find(p => p.oderId === user.oderId);
   const alive = me?.status === PlayerStatus.ALIVE;
+  const canRestartPractice = !gameEnded && room.hostId === user.oderId && me?.status === PlayerStatus.DEAD &&
+    room.players.every(player => player.oderId === user.oderId || player.oderId.startsWith('bot_'));
   const connected = connectionStatus === 'connected';
   const alivePlayers = room.players.filter(p => p.status === PlayerStatus.ALIVE);
   const nameOf = (id: string) => room.players.find(p => p.oderId === id)?.username ?? 'A player';
@@ -101,6 +103,12 @@ export default function Game() {
       <div className="match-frame">
         <GameHeader roomCode={room.code} onLeave={() => gameEnded ? leave() : leaveDialog.current?.showModal()} />
         {!connected && <p role="status" className="match-network"><FiWifiOff /> Reconnecting to the table…</p>}
+        {canRestartPractice && <section className="match-panel match-practice-restart">
+          <p>You’re out of this practice round.</p>
+          <button type="button" className="match-primary" onClick={returnToLobby} disabled={!connected || returning}>
+            {returning ? 'Returning…' : 'Back to practice lobby'}
+          </button>
+        </section>}
         {gameEnded && winner ? (
           <GameEndScreen winner={winner} players={room.players} won={winningPlayers.some(p => p.oderId === user.oderId)}
             observing={!myRole} host={room.hostId === user.oderId} connected={connected && !returning} onRematch={returnToLobby} />

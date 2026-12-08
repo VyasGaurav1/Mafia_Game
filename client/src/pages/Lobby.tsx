@@ -39,6 +39,9 @@ export default function Lobby() {
   const needed = Math.max(0, room.minPlayers - connected);
   const canFill = connected < Math.min(room.maxPlayers, Math.max(room.minPlayers, 5)) && room.players.length < room.maxPlayers;
   const ready = !needed && connection === 'connected';
+  const soloPractice = ready && host && room.players.every(player =>
+    player.oderId === user?.oderId || player.oderId.startsWith('bot_')
+  );
   const invite = `${window.location.origin}/join/${room.code}`;
   const roles = calculateRoleDistribution(connected, room.settings);
   const target = room.players.find(player => player.oderId === kick);
@@ -95,6 +98,7 @@ export default function Lobby() {
         <h2 role="status">{connection !== 'connected' ? 'Reconnecting…' : needed ? `Waiting for ${needed} more` : 'Ready to play'}</h2>
         <p className="entry-muted">{needed ? `At least ${room.minPlayers} connected players are needed. Invite friends${host && canFill ? ' or fill seats with bots' : ''}.` :
           host ? 'Start when everyone is ready to see their secret role.' : 'The host will start the game when everyone is ready.'}</p>
+        {soloPractice && <p className="entry-muted">In solo practice, bots won’t target you on the first night or first ballot.</p>}
         {host && <div className="entry-stack">
           <button className="entry-btn entry-primary" disabled={!ready || !!busy} onClick={() => run('start', () => socketService.startGame(room.code))}><FaPlay />{busy === 'start' ? 'Starting…' : 'Start game'}</button>
           {canFill && <button className="entry-btn entry-secondary" disabled={connection !== 'connected' || !!busy} onClick={() => run('bots', () => socketService.addBots(room.code))}><FaRobot />{busy === 'bots' ? 'Adding bots…' : 'Fill seats with bots'}</button>}

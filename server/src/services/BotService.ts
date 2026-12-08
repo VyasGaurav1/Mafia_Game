@@ -415,6 +415,14 @@ class BotService {
     return { targetId, delay };
   }
 
+  private choosePriorityTarget(targets: { id: string; priority: number }[], poolSize = 1): string | null {
+    if (!targets.length) return null;
+    // Randomize equal scores before the difficulty cuts down the candidate pool.
+    const ranked = targets.map(target => ({ ...target, tieBreak: Math.random() }))
+      .sort((a, b) => b.priority - a.priority || b.tieBreak - a.tieBreak);
+    return ranked[Math.floor(Math.random() * Math.min(poolSize, ranked.length))].id;
+  }
+
   /**
    * Mafia kill decision logic
    */
@@ -455,16 +463,12 @@ class BotService {
       priorityTargets.push({ id: targetId, priority });
     }
 
-    // Sort by priority and select
-    priorityTargets.sort((a, b) => b.priority - a.priority);
-    
     // Top difficulty picks best target, lower difficulties have variance
     const selectionPool = bot.difficulty === 'EXPERT' ? 1 : 
                          bot.difficulty === 'HARD' ? 2 : 
                          bot.difficulty === 'MEDIUM' ? 3 : 5;
     
-    const pool = priorityTargets.slice(0, Math.min(selectionPool, priorityTargets.length));
-    return pool[Math.floor(Math.random() * pool.length)].id;
+    return this.choosePriorityTarget(priorityTargets, selectionPool);
   }
 
   /**
@@ -506,12 +510,9 @@ class BotService {
       return targets[Math.floor(Math.random() * targets.length)];
     }
 
-    priorityTargets.sort((a, b) => b.priority - a.priority);
-    
     // Some randomness for lower difficulties
     const topN = bot.difficulty === 'EXPERT' ? 1 : bot.difficulty === 'HARD' ? 2 : 3;
-    const pool = priorityTargets.slice(0, Math.min(topN, priorityTargets.length));
-    return pool[Math.floor(Math.random() * pool.length)].id;
+    return this.choosePriorityTarget(priorityTargets, topN);
   }
 
   /**
@@ -556,11 +557,8 @@ class BotService {
       priorityTargets.push({ id: targetId, priority });
     }
 
-    priorityTargets.sort((a, b) => b.priority - a.priority);
-    
     // Doctors tend to protect important targets
-    const pool = priorityTargets.slice(0, 2);
-    return pool[Math.floor(Math.random() * pool.length)]?.id || null;
+    return this.choosePriorityTarget(priorityTargets, 2);
   }
 
   /**
@@ -596,8 +594,7 @@ class BotService {
       return targets[Math.floor(Math.random() * targets.length)];
     }
 
-    priorityTargets.sort((a, b) => b.priority - a.priority);
-    return priorityTargets[0].id;
+    return this.choosePriorityTarget(priorityTargets);
   }
 
   /**
@@ -610,35 +607,13 @@ class BotService {
     const threshold = bot.difficulty === 'EXPERT' ? 70 : 
                      bot.difficulty === 'HARD' ? 60 : 50;
 
-    // Find most suspicious player
-    let bestTarget: { id: string; suspicion: number } | null = null;
+    const eligible = targets.filter(id => !bot.confirmedTown.has(id));
+    const confirmed = eligible.filter(id => bot.confirmedMafia.has(id));
+    if (confirmed.length) return confirmed[Math.floor(Math.random() * confirmed.length)];
 
-    for (const targetId of targets) {
-      // Never kill confirmed town
-      if (bot.confirmedTown.has(targetId)) continue;
-      
-      // Prioritize confirmed mafia
-      if (bot.confirmedMafia.has(targetId)) {
-        return targetId;
-      }
-
-      const suspicion = bot.suspicions.get(targetId) || 50;
-      if (!bestTarget || suspicion > bestTarget.suspicion) {
-        bestTarget = { id: targetId, suspicion };
-      }
-    }
-
-    // Only shoot if suspicion is above threshold
-    if (bestTarget && bestTarget.suspicion >= threshold) {
-      return bestTarget.id;
-    }
-
-    // Easy/Medium bots might skip if unsure
-    if (bot.difficulty === 'EASY' || bot.difficulty === 'MEDIUM') {
-      return null;
-    }
-
-    return bestTarget?.id || null;
+    const ranked = eligible.map(id => ({ id, priority: bot.suspicions.get(id) ?? 50 }));
+    const canShootWithoutEvidence = bot.difficulty === 'HARD' || bot.difficulty === 'EXPERT';
+    return this.choosePriorityTarget(ranked.filter(target => canShootWithoutEvidence || target.priority >= threshold));
   }
 
   /**
@@ -706,8 +681,8 @@ class BotService {
     const selectionPool = bot.difficulty === 'EASY' ? 4 : 
                          bot.difficulty === 'MEDIUM' ? 2 : 1;
     
-    const pool = priorityTargets.slice(0, Math.min(selectionPool, priorityTargets.length));
-    const targetId = pool[Math.floor(Math.random() * pool.length)].id;
+    const targetId = this.choosePriorityTarget(priorityTargets, selectionPool);
+    if (!targetId) return { targetId, delay };
 
     // Record voting history
     const dayStr = gameContext.dayNumber?.toString() || '1';
@@ -760,8 +735,7 @@ class BotService {
       priorityTargets.push({ id: targetId, priority });
     }
 
-    priorityTargets.sort((a, b) => b.priority - a.priority);
-    return priorityTargets[0]?.id || null;
+    return this.choosePriorityTarget(priorityTargets);
   }
 
   /**
